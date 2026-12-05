@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>XIAO 답 확인 기기 — 펌웨어 설치</title>
+<script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+<style>
+  body{font-family:system-ui,-apple-system,"Apple SD Gothic Neo",sans-serif;max-width:680px;margin:0 auto;padding:24px 16px;background:#0f1115;color:#e8e8e8;line-height:1.6}
+  h1{font-size:24px;margin:0 0 4px}
+  h2{font-size:18px;margin:28px 0 8px}
+  .sub{color:#9aa0a6}
+  .card{background:#181b21;border:1px solid #262a33;border-radius:12px;padding:16px;margin:12px 0}
+  ol{padding-left:20px} li{margin:4px 0}
+  button{font-size:16px;padding:10px 16px;border-radius:8px;border:0;background:#2b6cb0;color:#fff;cursor:pointer;margin:4px 4px 4px 0}
+  button:disabled{background:#3a3f4a;color:#888;cursor:default}
+  input{font-size:16px;padding:10px;border-radius:8px;border:1px solid #333;background:#0f1115;color:#eee;width:100%;box-sizing:border-box;margin:4px 0 8px}
+  pre{background:#0b0d10;border-radius:8px;padding:10px;max-height:220px;overflow:auto;font-size:12px;white-space:pre-wrap}
+  .ok{color:#68d391}.bad{color:#fc8181}.warn{color:#f6ad55}
+  a{color:#63b3ed}
+  esp-web-install-button button{font-size:16px}
+</style>
+</head>
+<body>
+<h1>XIAO 답 확인 기기</h1>
+<div class="sub">펌웨어 설치 페이지 · 버전 <span id="ver">0.1.0</span> · 크롬 또는 엣지(PC)에서 열어 주세요</div>
+
+<div class="card warn" id="nosupport" hidden>이 브라우저는 USB 연결을 지원하지 않아요. PC의 크롬이나 엣지로 열어 주세요.</div>
+
+<h2>1. 펌웨어 설치 (처음 한 번)</h2>
+<div class="card">
+  <ol>
+    <li>XIAO를 USB-C <b>데이터 케이블</b>로 PC에 연결해요. (충전 전용 케이블은 인식이 안 돼요)</li>
+    <li>아래 <b>설치</b> 버튼 → 목록에서 <b>USB JTAG/serial debug unit</b>(또는 비슷한 이름)을 고르고 연결해요.</li>
+    <li>“설치”를 누르면 1~2분 걸려요. 끝나면 창을 닫아요.</li>
+  </ol>
+  <esp-web-install-button manifest="manifest.json">
+    <button slot="activate">설치</button>
+    <span slot="unsupported">이 브라우저에선 설치할 수 없어요 (PC 크롬/엣지 필요)</span>
+    <span slot="not-allowed">https 주소에서만 설치할 수 있어요</span>
+  </esp-web-install-button>
+  <p class="sub" style="font-size:14px">목록에 안 나오거나 연결이 실패하면: 보드의 <b>B</b>(BOOT) 버튼을 누른 채로 USB를 꽂고, 손을 뗀 뒤 다시 시도하세요. 설치가 끝나면 보드의 <b>R</b>(RESET) 버튼을 한 번 눌러 주세요.</p>
+</div>
+
+<h2>2. Wi-Fi 넣기 · 카메라 확인</h2>
+<div class="card">
+  <p class="sub" style="margin-top:0">설치 창을 닫은 뒤 진행하세요. Wi-Fi는 최대 4개까지 기억해요 (집 Wi-Fi + 폰 핫스팟 등).</p>
+  <button id="connect">기기 연결</button>
+  <button id="status" disabled>상태 확인</button>
+  <div id="state" style="margin:8px 0">연결 안 됨</div>
+  <label>Wi-Fi 이름(SSID)</label>
+  <input id="ssid" autocomplete="off">
+  <label>비밀번호</label>
+  <input id="pass" type="password" autocomplete="off">
+  <button id="save" disabled>이 Wi-Fi 저장</button>
+  <button id="reset" disabled style="background:#9b2c2c">저장된 Wi-Fi 모두 지우기</button>
+  <div id="link" style="margin-top:10px"></div>
+  <details style="margin-top:10px"><summary class="sub">기기 메시지 보기</summary><pre id="log"></pre></details>
+</div>
+
+<h2>3. 그다음부터는 컴퓨터 없이</h2>
+<div class="card">
+  <ul>
+    <li>폰을 기기와 같은 Wi-Fi(또는 기기가 붙은 핫스팟)에 두고 <b>http://xiao.local</b> 에 들어가면 카메라 테스트·업데이트 버튼이 있어요.</li>
+    <li>저장된 Wi-Fi가 하나도 안 잡히면 기기가 <b>XIAO-SETUP</b> Wi-Fi(비밀번호 <b>xiao1234</b>)를 켜요. 폰으로 거기 붙으면 설정 화면이 떠요.</li>
+    <li><b>BOOT 버튼 3초</b>: 새 펌웨어가 있으면 인터넷으로 받아서 설치 · <b>8초</b>: Wi-Fi 초기화</li>
+    <li>LED: 천천히 깜빡임 = 설정 모드 · 빠르게 깜빡임 = 접속 중 · 켜짐 = 접속됨</li>
+  </ul>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const logEl = $('log');
+let port = null, writer = null, reader = null, keepReading = false;
+let lastPortInfo = null;
+
+if (!('serial' in navigator)) $('nosupport').hidden = false;
+
+function log(s){ logEl.textContent += s + '\n'; logEl.scrollTop = logEl.scrollHeight; }
+function setState(html){ $('state').innerHTML = html; }
+function enable(on){ ['status','save','reset'].forEach(i => $(i).disabled = !on); }
+
+async function openPort(p){
+  port = p;
+  await port.open({ baudRate: 115200 });
+  lastPortInfo = port.getInfo();
+  writer = port.writable.getWriter();
+  enable(true);
+  setState('<span class="ok">연결됨</span>');
+  readLoop();
+  setTimeout(() => send('STATUS'), 400);
+}
+
+async function readLoop(){
+  keepReading = true;
+  const dec = new TextDecoder();
+  let buf = '';
+  while (port && port.readable && keepReading){
+    reader = port.readable.getReader();
+    try{
+      while (true){
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let i;
+        while ((i = buf.indexOf('\n')) >= 0){
+          const line = buf.slice(0, i).replace(/\r$/, '');
+          buf = buf.slice(i + 1);
+          if (line) { log(line); handleLine(line); }
+        }
+      }
+    }catch(e){ break; }
+    finally{ try{ reader.releaseLock(); }catch(e){} }
+  }
+}
+
+function handleLine(line){
+  const f = line.split('\t');
+  if (f[0] === 'STATUS'){
+    const [ , ver, ip, cam, mode ] = f;
+    const camTxt = cam === 'FAIL' ? '<span class="bad">카메라 인식 실패</span>' : `<span class="ok">카메라 ${cam}</span>`;
+    const modeTxt = mode === 'ONLINE' ? `<span class="ok">Wi-Fi 접속됨 (${ip})</span>`
+                  : mode === 'PORTAL' ? '<span class="warn">설정 모드 (저장된 Wi-Fi 접속 실패)</span>'
+                  : '접속 시도 중…';
+    setState(`펌웨어 ${ver} · ${camTxt} · ${modeTxt}`);
+    if (mode === 'ONLINE') showLink(ip);
+  } else if (f[0] === 'IP'){
+    showLink(f[1]);
+    send('STATUS');
+  } else if (f[0] === 'SAVED'){
+    setState('저장했어요. 기기가 재시작하며 접속을 시도해요… (최대 20초)');
+  } else if (f[0] === 'PORTAL'){
+    setState('<span class="warn">저장된 Wi-Fi에 접속하지 못했어요. 이름·비밀번호를 확인해 주세요. (2.4GHz Wi-Fi만 돼요)</span>');
+  }
+}
+
+function showLink(ip){
+  $('link').innerHTML = `카메라 테스트: <a href="http://${ip}/" target="_blank">http://${ip}/</a> 또는 <a href="http://xiao.local/" target="_blank">http://xiao.local/</a><br><span class="sub">이 PC가 같은 Wi-Fi에 있어야 열려요.</span>`;
+}
+
+async function send(cmd){
+  if (!writer) return;
+  await writer.write(new TextEncoder().encode(cmd + '\n'));
+}
+
+async function closePort(){
+  keepReading = false;
+  try{ if (reader) await reader.cancel(); }catch(e){}
+  try{ if (writer){ writer.releaseLock(); writer = null; } }catch(e){}
+  try{ if (port) await port.close(); }catch(e){}
+  port = null; enable(false);
+}
+
+$('connect').onclick = async () => {
+  try{
+    if (port) await closePort();
+    const p = await navigator.serial.requestPort({ filters: [{ usbVendorId: 0x303a }] });
+    await openPort(p);
+  }catch(e){ setState('<span class="bad">연결 실패: ' + e.message + '</span> — 설치 창이 열려 있으면 닫고 다시 시도하세요.'); }
+};
+$('status').onclick = () => send('STATUS');
+$('save').onclick = () => {
+  const s = $('ssid').value.trim(), p = $('pass').value;
+  if (!s) { alert('Wi-Fi 이름을 입력해 주세요'); return; }
+  if (s.includes('\t') || p.includes('\t')) { alert('탭 문자는 쓸 수 없어요'); return; }
+  send('WIFI\t' + s + '\t' + p);
+};
+$('reset').onclick = () => { if (confirm('저장된 Wi-Fi를 모두 지울까요?')) send('RESETWIFI'); };
+
+// 기기가 재시작하면 USB가 잠깐 끊겼다가 다시 붙음 → 자동으로 다시 연결
+if ('serial' in navigator){
+  navigator.serial.addEventListener('disconnect', () => {
+    setState('기기 재시작 중… (자동으로 다시 연결해요)');
+    keepReading = false; writer = null; port = null; enable(false);
+  });
+  navigator.serial.addEventListener('connect', async (e) => {
+    const p = e.target;
+    const info = p.getInfo();
+    if (lastPortInfo && info.usbVendorId === lastPortInfo.usbVendorId && !port){
+      try{ await openPort(p); }catch(err){ setState('다시 연결하려면 “기기 연결”을 눌러 주세요.'); }
+    }
+  });
+}
+</script>
+</body>
+</html>
