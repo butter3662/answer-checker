@@ -113,6 +113,24 @@ void saveNet(const String &ssid, const String &pass) {
   prefs.end();
 }
 
+// 하나 지우기
+void deleteNet(const String &ssid) {
+  String ss[MAX_NETS], ps[MAX_NETS];
+  int n = netCount(), m = 0;
+  for (int i = 0; i < n; i++) { String s, p; loadNet(i, s, p); if (s == ssid) continue; ss[m] = s; ps[m] = p; m++; }
+  prefs.begin("wifi", false);
+  prefs.clear();
+  prefs.putInt("n", m);
+  for (int i = 0; i < m; i++) { prefs.putString(("s" + String(i)).c_str(), ss[i]); prefs.putString(("p" + String(i)).c_str(), ps[i]); }
+  prefs.end();
+}
+// 저장된 Wi-Fi 이름들 (비밀번호 제외)
+String netNames() {
+  String o;
+  for (int i = 0; i < netCount(); i++) { String s, p; loadNet(i, s, p); if (o.length()) o += ", "; o += s; }
+  return o;
+}
+
 void clearNets() {
   prefs.begin("wifi", false);
   prefs.clear();
@@ -440,6 +458,13 @@ void startOnline() {
   server.on("/wifi/reset", HTTP_POST, handleWifiReset);
   server.on("/settings", HTTP_GET, handleSettings);
   server.on("/settings", HTTP_POST, handleSettingsSave);
+  server.on("/wifi/add", HTTP_POST, [] {
+    String s = server.arg("s"), p = server.arg("p");
+    s.trim();
+    if (s.length()) { saveNet(s, p); wifiMulti.addAP(s.c_str(), p.c_str()); }
+    redirectTo("/settings");
+  });
+  server.on("/wifi/del", HTTP_POST, [] { deleteNet(server.arg("s")); redirectTo("/settings"); });
   server.on("/login", HTTP_POST, handleLogin);
   server.on("/logout", HTTP_POST, [] { ai::logout(); redirectTo("/settings"); });
   server.on("/solve", HTTP_POST, handleSolve);
@@ -785,7 +810,19 @@ void handleSettings() {
        "o.innerHTML='';a.forEach(x=>{const b=document.createElement('div');b.textContent=x;b.style.cssText='padding:6px;border-bottom:1px solid #333;cursor:pointer';"
        "b.onclick=()=>{document.getElementById('md').value=x};o.appendChild(b)})}))\">모델 목록 불러오기</button>"
        "<div id='ml' style='max-height:260px;overflow:auto;font-size:14px'></div>"
-       "<small>목록에서 누르면 칸에 들어가요 → 저장</small><br><button style='margin-top:10px'>저장</button></form></div>"
+       "<small>목록에서 누르면 칸에 들어가요 → 저장</small><br><button style='margin-top:10px'>저장</button></form></div>";
+  h += "<div class='box'><b>저장된 Wi-Fi</b> <small>(최대 " + String(MAX_NETS) + "개, 새로 넣은 것이 맨 앞)</small><br>";
+  for (int i = 0; i < netCount(); i++) {
+    String s, p;
+    loadNet(i, s, p);
+    h += "<form method='POST' action='/wifi/del' style='display:flex;gap:8px;align-items:center;margin:4px 0'>"
+         "<span style='flex:1'>" + esc(s) + "</span><input type='hidden' name='s' value='" + esc(s) + "'>"
+         "<button style='background:#555;padding:6px 12px'>삭제</button></form>";
+  }
+  h += "<form method='POST' action='/wifi/add'><label>Wi-Fi 이름</label><input name='s'>"
+       "<label>비밀번호</label><input name='p' type='password'>"
+       "<button style='margin-top:10px'>추가</button></form>"
+       "<small>아이폰 핫스팟은 '호환성 최대화'를 켜야 보여요 (2.4GHz).</small></div>"
        "<p><a href='/' style='color:#63b3ed'>← 처음으로</a></p></body></html>";
   server.send(200, "text/html; charset=utf-8", h);
 }
@@ -848,7 +885,7 @@ void cloudPoll() {
   if (!cloud::lastBeat || now - cloud::lastBeat > 30000) {
     cloud::lastBeat = now;
     int p = hasBattery() ? batt::percent() : -1;
-    cloud::beat(FW_VERSION, p, batt::volts, batt::charging(), nullptr);
+    cloud::beat(FW_VERSION, p, batt::volts, batt::charging(), nullptr, netNames());
     return;
   }
   if (now - cloud::lastPoll < 3000) return;
@@ -882,6 +919,20 @@ void cloudPoll() {
     d["info"]["fw"] = FW_VERSION;
     if (up) cloud::putState(d);
     cloud::finishCmd(up ? "사진 올림" : "사진 올리기 실패");
+  } else if (cmd == "wifi_add") {
+    String s = arg["ssid"] | "", p = arg["pass"] | "";
+    s.trim();
+    if (!s.length()) { cloud::finishCmd("Wi-Fi 이름이 비었어요"); return; }
+    saveNet(s, p);
+    wifiMulti.addAP(s.c_str(), p.c_str());
+    cloud::scrubArg();  // 비밀번호는 서버 기록에서 지움
+    cloud::finishCmd("저장함: " + s);
+    cloud::lastBeat = 0;  // 목록을 바로 다시 올림
+  } else if (cmd == "wifi_del") {
+    String s = arg["ssid"] | "";
+    deleteNet(s);
+    cloud::finishCmd("지움: " + s);
+    cloud::lastBeat = 0;
   } else if (cmd == "update") {
     cloud::finishCmd("업데이트 시작");
     otaCheck(true);
@@ -915,7 +966,13 @@ void setup() {
 
   mode = MODE_CONNECTING;
   oled::show("Wi-Fi 연결 중", "");
-  if (connectSaved(40000)) startOnline();
+  if (connectSaved(40000)) {
+    startOnline();
+    // 켤 때마다 새 버전이 있으면 스스로 업데이트 (페이지에 못 들어가도 껐다 켜면 됨)
+    oled::show("업데이트 확인 중", "");
+    String r = otaCheck(true);
+    Serial.println("OTA\tBOOT\t" + r);
+  }
   else startPortal();
   showIdle();
 }

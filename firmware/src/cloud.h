@@ -97,7 +97,7 @@ inline void putState(JsonDocument &d) {
   json("POST", "/rest/v1/aicam_state?on_conflict=user_id", s, "resolution=merge-duplicates,return=minimal");
 }
 
-inline void beat(const String &fw, int pct, float volts, bool charging, const char *busy) {
+inline void beat(const String &fw, int pct, float volts, bool charging, const char *busy, const String &nets = "") {
   JsonDocument d;
   JsonObject i = d["info"].to<JsonObject>();
   i["fw"] = fw;
@@ -105,6 +105,7 @@ inline void beat(const String &fw, int pct, float volts, bool charging, const ch
   i["wifi"] = WiFi.SSID();
   i["rssi"] = WiFi.RSSI();
   i["ip"] = WiFi.localIP().toString();
+  if (nets.length()) i["nets"] = nets;
   if (busy) d["busy"] = busy; else d["busy"] = nullptr;
   putState(d);
 }
@@ -138,6 +139,12 @@ inline void publishResult(const ai::Result &r) {
   d["result_seq"] = (long)time(nullptr);
   d["busy"] = nullptr;
   putState(d);
+}
+
+// 실행 중인 명령의 인자를 비움 (Wi-Fi 비밀번호 같은 것을 서버에 남기지 않게)
+inline void scrubArg() {
+  if (!pendingCmdId) return;
+  json("PATCH", "/rest/v1/aicam_cmds?id=eq." + String(pendingCmdId), "{\"arg\":{}}", "return=minimal");
 }
 
 inline void finishCmd(const String &note) {
