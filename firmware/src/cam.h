@@ -38,7 +38,7 @@ inline bool looksStuck(camera_fb_t *fb) {
     if (!n) continue;
     double mr = sr / n, mg = sg / n, mb = sb / n, my = sy / n;
     double sd = sqrt(max(0.0, syy / n - my * my));
-    bool st = mr > mg + 15 && mb > mg + 15 && sd < 30;
+    bool st = my > 90 && mr > mg + 15 && mb > mg + 15 && sd < 30;  // 먹통 사진은 밝은 분홍빛 — 어두운 사진을 먹통으로 오인하지 않게 밝기 조건 추가
     stuck = stuck || st;
     rep += String(order ? " | " : "") + "R" + String((int)mr) + " G" + String((int)mg) + " B" + String((int)mb) + " 편차" + String((int)sd);
   }

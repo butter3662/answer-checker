@@ -162,6 +162,11 @@ void initCamera() {
   s->set_framesize(s, FRAMESIZE_QXGA);  // 풀이용 크기(2048x1536)를 기본으로 둬서 크기 전환을 줄임
   if (s->set_sharpness) s->set_sharpness(s, 3);  // 글씨 윤곽을 또렷하게
   if (s->set_denoise) s->set_denoise(s, 1);
+  // 어두운 곳: 자동 노출·자동 이득을 켜고 이득 한계를 올려서 덜 어둡게 (대신 노이즈는 늘어남)
+  if (s->set_exposure_ctrl) s->set_exposure_ctrl(s, 1);
+  if (s->set_aec2) s->set_aec2(s, 1);
+  if (s->set_gain_ctrl) s->set_gain_ctrl(s, 1);
+  if (s->set_gainceiling) s->set_gainceiling(s, GAINCEILING_64X);
   camOk = true;
   Serial.printf("CAM\tOK\t%s\n", camName.c_str());
 }
@@ -539,7 +544,7 @@ void pollSerial() {
 // ======================================================================
 // 정답 모드: 버튼으로 문제 번호 입력 → 촬영 → AI 풀이 → 표시
 //  BOOT 짧게 = 지금 자리 숫자 +1 / PWR 짧게 = 다음 자리(두 번째 자리에서 누르면 풀이 시작)
-//  PWR 1초 이상 = 취소 / (대기 중) BOOT 3초 = 인터넷 업데이트, 8초 = Wi-Fi 초기화
+//  PWR 1초 = (번호 입력 중) 취소 / PWR 3초 = 전원 끄기 / (대기 중) BOOT 3초 = 인터넷 업데이트, 8초 = Wi-Fi 초기화
 // ======================================================================
 enum Ui { UI_IDLE, UI_INPUT, UI_BUSY, UI_RESULT };
 Ui ui = UI_IDLE;
@@ -585,6 +590,7 @@ struct Btn {
   bool down = false;
   unsigned long at = 0;
   bool longFired = false;
+  bool offFired = false;
 };
 Btn bBoot, bPwr;
 
@@ -615,6 +621,22 @@ void onPwrLong() {
   if (ui == UI_INPUT || ui == UI_RESULT) { ui = UI_IDLE; showIdle(); }
 }
 
+// PWR 3초: 전원 끄기 (배터리 전원 유지 신호 BAT_EN을 끔). USB가 꽂혀 있으면 USB 전원으로 계속 켜져 있음
+void powerOffNow() {
+  Serial.println("BTN\tPOWEROFF");
+  oled::show("전원 끄는 중", "");
+  led(false);
+  delay(700);
+  oled::off();
+  boardPowerOff();
+  delay(1500);
+  // 여기까지 왔으면 USB 전원으로 아직 켜져 있는 것
+  oled::show("USB 연결 중엔", "안 꺼져요");
+  delay(2000);
+  ui = UI_IDLE;
+  showIdle();
+}
+
 void pollButtons() {
   unsigned long now = millis();
   // BOOT
@@ -642,12 +664,22 @@ void pollButtons() {
 #if defined(BOARD_WAVESHARE_S3CAM)
   // PWR
   bool pd = digitalRead(PIN_PWR_KEY) != pwrIdle;
-  if (pd && !bPwr.down) { bPwr.down = true; bPwr.at = now; bPwr.longFired = false; }
-  if (pd && bPwr.down && !bPwr.longFired && now - bPwr.at >= 1000) { bPwr.longFired = true; onPwrLong(); }
+  // 전원을 켤 때 누른 PWR을 계속 누르고 있으면 끄기로 오인할 수 있어서, 한 번 손을 뗀 뒤부터 받음
+  static bool pwrArmed = false;
+  if (!pd) pwrArmed = true;
+  if (!pwrArmed) pd = false;
+  if (pd && !bPwr.down) { bPwr.down = true; bPwr.at = now; bPwr.longFired = false; bPwr.offFired = false; }
+  if (pd && bPwr.down && !bPwr.longFired && now - bPwr.at >= 1000) {
+    bPwr.longFired = true;
+    if (ui == UI_INPUT) onPwrLong();               // 번호 입력 중이면 1초 = 취소
+    else oled::show("전원 끄기", "3초간 누르세요");  // 그 밖에는 계속 누르면 꺼짐
+  }
+  if (pd && bPwr.down && !bPwr.offFired && now - bPwr.at >= 3000) { bPwr.offFired = true; powerOffNow(); }
   if (!pd && bPwr.down) {
     bPwr.down = false;
     unsigned long held = now - bPwr.at;
     if (!bPwr.longFired && held >= 30) onPwrShort();
+    else if (bPwr.longFired && !bPwr.offFired && ui != UI_INPUT && ui != UI_BUSY) showIdle();  // 끄기 전에 손을 뗌 → 원래 화면
   }
 #endif
 }
@@ -738,7 +770,7 @@ void setup() {
 
 #if defined(BOARD_WAVESHARE_S3CAM)
   delay(200);
-  pwrIdle = digitalRead(PIN_PWR_KEY);  // 부팅 직후 PWR 신호를 '안 누름' 상태로 기억
+  pwrIdle = 1;  // 안 눌렀을 때 1 (실측). 부팅 때 누르고 있으면 잘못 기억할 수 있어 고정값 사용
 #endif
   oled::begin();
   oled::show("답 확인기 " FW_VERSION, "시작 중...");
