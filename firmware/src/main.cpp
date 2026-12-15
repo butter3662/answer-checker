@@ -137,7 +137,7 @@ void initCamera() {
   switch (s->id.PID) {
     case OV2640_PID: camName = "OV2640"; break;
     case OV3660_PID: camName = "OV3660"; s->set_vflip(s, 1); break;
-    case OV5640_PID: camName = "OV5640"; s->set_vflip(s, 1); s->set_hmirror(s, 1); break;  // 이 보드에서는 상하·좌우가 뒤집혀 나옴
+    case OV5640_PID: camName = "OV5640"; s->set_vflip(s, 1); break;  // 센서 원본이 거울상으로 나와서 한 번 뒤집음
     default: camName = "PID 0x" + String(s->id.PID, HEX); break;
   }
   s->set_framesize(s, FRAMESIZE_UXGA);
