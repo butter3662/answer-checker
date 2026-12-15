@@ -272,7 +272,7 @@ String powerInfoHtml() {
       if (batt::charging()) h += " <span class='ok'>충전 중</span> <small>— 충전 중엔 %가 실제보다 높게 보여요</small>";
       else if (p <= 5) h += " <span class='bad'>충전 필요</span>";
     }
-    h += "<br><small>1100mAh 기준, 100mAh 남으면 0% · 원시값 " + String(exio::adcRaw()) + " · CHG " + String(chargingState()) + "</small>";
+    h += "<br><small>1100mAh 기준, 100mAh 남으면 0% · 원시값 " + String(exio::adcRaw()) + " · CHG 1이 나온 횟수 " + String(chgOnes()) + "/20</small>";
   }
   return h;
 }

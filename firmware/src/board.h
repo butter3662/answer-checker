@@ -101,9 +101,24 @@ inline void ledSet(bool on) { exio::setBit(exio::BIT_LED, on); }
 inline bool hasBattery() { return true; }
 // 배터리 전압 추정: 회로도상 200k/100k 분압(1/3), 확장칩 ADC를 10비트·3.3V 기준으로 가정 → 실측으로 보정 필요
 inline float batteryVolts(int raw) { return raw < 0 ? -1 : raw * 3.3f / 1023.0f * 3.0f; }
-inline int chargingState() {  // 1=충전 중 신호, 0=아님, -1=읽기 실패 (극성은 실측으로 확인)
-  int v = exio::inputs();
-  return v < 0 ? -1 : ((v >> exio::BIT_CHG) & 1);
+// CHG_DET(EXIO7)을 20번 읽어 1이 나온 횟수 (진단용, 읽기 실패 시 -1)
+inline int chgOnes() {
+  int ones = 0;
+  for (int i = 0; i < 20; i++) {
+    int v = exio::inputs();
+    if (v < 0) return -1;
+    ones += (v >> exio::BIT_CHG) & 1;
+    delay(5);
+  }
+  return ones;
+}
+// 0 = 충전 중, 1 = 아님, -1 = 읽기 실패
+// 충전 칩의 충전 표시 핀은 USB가 없으면 떠 있어서(어디에도 안 이어짐) 0/1이 제멋대로 나올 수 있음 →
+// 20번 모두 0일 때만 충전 중으로 봄
+inline int chargingState() {
+  int ones = chgOnes();
+  if (ones < 0) return -1;
+  return ones == 0 ? 0 : 1;
 }
 inline int pwrKeyLevel() { return digitalRead(PIN_PWR_KEY); }
 inline void boardPowerOff() { exio::setBit(exio::BIT_BAT_EN, false); }
@@ -151,6 +166,7 @@ inline int  adcRawDummy() { return -1; }
 namespace exio { inline int adcRaw() { return -1; } }
 inline float batteryVolts(int) { return -1; }
 inline int chargingState() { return -1; }
+inline int chgOnes() { return -1; }
 inline int pwrKeyLevel() { return -1; }
 inline void boardPowerOff() {}
 #else
