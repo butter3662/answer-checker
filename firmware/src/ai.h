@@ -105,6 +105,36 @@ inline bool ensureToken(String &err, bool force = false) {
   return tokenReq("refresh_token", b, err);
 }
 
+// 개인 서버에서 지금 쓸 수 있는 모델 이름 목록 (줄바꿈으로 구분)
+inline String listModels(String &err) {
+  if (!ensureToken(err)) return "";
+  String out;
+  for (int attempt = 0; attempt < 2; attempt++) {
+    WiFiClientSecure c;
+    c.setCACert(ROOT_CAS);
+    HTTPClient h;
+    h.setConnectTimeout(15000);
+    h.setTimeout(30000);
+    if (!h.begin(c, cfg.gw + "/v1/models?available=true")) { err = "서버 주소 오류"; return ""; }
+    h.addHeader("Authorization", "Bearer " + access);
+    int code = h.GET();
+    if (code == 401 && attempt == 0) { h.end(); if (!ensureToken(err, true)) return ""; continue; }
+    if (code != 200) { err = "HTTP " + String(code); h.end(); return ""; }
+    JsonDocument filter;
+    filter["data"][0]["id"] = true;
+    JsonDocument d;
+    DeserializationError e = deserializeJson(d, h.getStream(), DeserializationOption::Filter(filter));
+    h.end();
+    if (e) { err = String("목록 해석 실패: ") + e.c_str(); return ""; }
+    for (JsonVariant m : d["data"].as<JsonArray>()) {
+      const char *id = m["id"] | "";
+      if (*id) { out += id; out += "\n"; }
+    }
+    return out;
+  }
+  return out;
+}
+
 // 앞부분 글자 + JPEG를 base64로 바꾼 글자 + 뒷부분 글자를 차례로 내보내는 스트림 (큰 문자열을 만들지 않음)
 class B64BodyStream : public Stream {
  public:

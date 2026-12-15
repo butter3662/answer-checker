@@ -429,6 +429,11 @@ void startOnline() {
   server.on("/logout", HTTP_POST, [] { ai::logout(); redirectTo("/settings"); });
   server.on("/solve", HTTP_POST, handleSolve);
   server.on("/solve/status", HTTP_GET, handleSolveStatus);
+  server.on("/models", HTTP_GET, [] {
+    String err, l = ai::listModels(err);
+    if (!l.length()) server.send(500, "text/plain; charset=utf-8", "목록 실패: " + (err.length() ? err : String("비어 있음")));
+    else server.send(200, "text/plain; charset=utf-8", l);
+  });
   server.on("/power/off", HTTP_POST, [] {
     server.send(200, "text/plain; charset=utf-8", "전원을 꺼요");
     delay(300);
@@ -646,8 +651,15 @@ void handleSettings() {
   }
   h += "</div><div class='box'><form method='POST' action='/settings'>"
        "<label>개인 서버 주소</label><input name='gw' value='" + esc(ai::cfg.gw) + "'>"
-       "<label>모델</label><input name='model' value='" + esc(ai::cfg.model) + "'>"
-       "<small>기본값: auto:smart</small><br><button style='margin-top:10px'>저장</button></form></div>"
+       "<label>모델</label><input id='md' name='model' list='mdl' value='" + esc(ai::cfg.model) + "'><datalist id='mdl'></datalist>"
+       "<small>기본값: auto:smart (서버가 알아서 고름 — 약한 모델이 걸릴 수 있음). 수학·사진에 강한 모델로 고정하면 정확해져요.</small><br>"
+       "<button type='button' style='background:#555;margin-top:6px' onclick=\"const o=document.getElementById('ml');o.textContent='불러오는 중…';"
+       "fetch('/models').then(r=>r.text().then(t=>{if(!r.ok){o.textContent=t;return}const a=t.trim().split('\\n').filter(Boolean);"
+       "const dl=document.getElementById('mdl');dl.innerHTML='';a.forEach(x=>{const op=document.createElement('option');op.value=x;dl.appendChild(op)});"
+       "o.innerHTML='';a.forEach(x=>{const b=document.createElement('div');b.textContent=x;b.style.cssText='padding:6px;border-bottom:1px solid #333;cursor:pointer';"
+       "b.onclick=()=>{document.getElementById('md').value=x};o.appendChild(b)})}))\">모델 목록 불러오기</button>"
+       "<div id='ml' style='max-height:260px;overflow:auto;font-size:14px'></div>"
+       "<small>목록에서 누르면 칸에 들어가요 → 저장</small><br><button style='margin-top:10px'>저장</button></form></div>"
        "<p><a href='/' style='color:#63b3ed'>← 처음으로</a></p></body></html>";
   server.send(200, "text/html; charset=utf-8", h);
 }
