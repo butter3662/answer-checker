@@ -12,7 +12,10 @@ namespace batt {
 
 static const float CAPACITY_MAH = 1100.0f;
 static const float RESERVE_MAH = 100.0f;
-static const float LOAD_COMP = 0.03f;  // V
+static const float LOAD_COMP = 0.03f;   // V — 사용 중 전압 강하 보정
+// 충전 중에는 충전기가 전류를 밀어 넣어서 단자 전압이 실제(휴지) 전압보다 높게 읽힘.
+// 실측: USB를 꽂자 3.79V → 4.09V (약 +0.3V). 그만큼 빼서 실제 잔량을 추정한다.
+static const float CHARGE_RISE = 0.28f; // V
 
 // 리튬폴리머 단셀 휴지 전압 → 잔량(%) 대략값
 static const float OCV_V[] = {3.30f, 3.45f, 3.68f, 3.74f, 3.77f, 3.79f, 3.82f, 3.87f, 3.92f, 4.00f, 4.10f, 4.20f};
@@ -52,7 +55,7 @@ inline void update(bool force = false) {
 inline int percent() {
   update();
   if (volts < 0) return -1;
-  float soc = rawSoc(volts + (charging() ? 0 : LOAD_COMP));
+  float soc = charging() ? rawSoc(volts - CHARGE_RISE) : rawSoc(volts + LOAD_COMP);
   float reserve = RESERVE_MAH / CAPACITY_MAH * 100.0f;
   float p = (soc - reserve) / (100.0f - reserve) * 100.0f;
   if (p < 0) p = 0;
