@@ -137,7 +137,7 @@ void initCamera() {
   switch (s->id.PID) {
     case OV2640_PID: camName = "OV2640"; break;
     case OV3660_PID: camName = "OV3660"; s->set_vflip(s, 1); break;
-    case OV5640_PID: camName = "OV5640"; break;
+    case OV5640_PID: camName = "OV5640"; s->set_vflip(s, 1); break;  // 이 보드에서는 위아래가 뒤집혀 나옴
     default: camName = "PID 0x" + String(s->id.PID, HEX); break;
   }
   s->set_framesize(s, FRAMESIZE_UXGA);
@@ -264,8 +264,8 @@ void handleRootOnline() {
   h += "<br>" + powerInfoHtml() + "</div>";
   if (camOk) {
     h += "<div class='box'><select id='sz'><option value='vga'>640×480</option><option value='svga'>800×600</option>"
-         "<option value='xga'>1024×768</option><option value='sxga'>1280×1024</option><option value='uxga' selected>1600×1200</option><option value='qxga'>2048×1536</option><option value='qsxga'>2592×1944 (최대)</option></select> "
-         "<button onclick='shot()'>사진 찍기</button><br><small>초점은 약 15~25cm 거리에서 가장 선명해요.</small>"
+         "<option value='xga'>1024×768</option><option value='sxga'>1280×1024</option><option value='uxga'>1600×1200</option><option value='qxga' selected>2048×1536</option><option value='qsxga'>2592×1944 (최대)</option></select> "
+         "<button onclick='shot()'>사진 찍기</button><br><small>문제지에서 25~30cm 띄워서 찍으면 가장 잘 읽혀요.</small>"
          "<p id='cs'></p><img id='im' alt=''></div>"
          "<script>async function shot(){const cs=document.getElementById('cs');cs.textContent='찍는 중…';const t=Date.now();"
          "try{const r=await fetch('/capture?size='+document.getElementById('sz').value+'&t='+t);"
@@ -303,6 +303,11 @@ void handleCapture() {
   camera_fb_t *fb = esp_camera_fb_get();
   if (fb) esp_camera_fb_return(fb);
   fb = esp_camera_fb_get();
+  for (int i = 0; i < 2 && !fb; i++) {  // 큰 해상도에서 가끔 실패 → 다시 시도
+    Serial.println("CAP\tRETRY");
+    delay(100);
+    fb = esp_camera_fb_get();
+  }
   unsigned long t1 = millis();
   if (!fb) {
     lastCap = "촬영 실패: 카메라에서 프레임을 못 받음 (" + String(t1 - t0) + "ms)";
