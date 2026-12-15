@@ -1,11 +1,11 @@
-// XIAO ESP32S3 Sense — 1단계: 카메라 테스트 + Wi-Fi 설정 + 인터넷 업데이트(OTA)
+// 답 확인 기기 — 1단계: 카메라 테스트 + Wi-Fi 설정 + 인터넷 업데이트(OTA)
 //
 // 동작 요약
-//  - 저장된 Wi-Fi(최대 4개)에 접속 → http://xiao.local 또는 IP로 카메라 테스트 페이지
-//  - 접속할 Wi-Fi가 없으면 설정용 Wi-Fi "XIAO-SETUP"(비밀번호 xiao1234)을 켬 → 192.168.4.1
+//  - 저장된 Wi-Fi(최대 4개)에 접속 → http://checker.local 또는 IP로 카메라 테스트 페이지
+//  - 접속할 Wi-Fi가 없으면 설정용 Wi-Fi "CHECKER-SETUP"(비밀번호 checker1234)을 켬 → 192.168.4.1
 //  - USB 시리얼 명령: WIFI\t<ssid>\t<pass> / STATUS / RESETWIFI / UPDATE
 //  - BOOT 버튼: 3초 이상 누르면 업데이트 확인·설치, 8초 이상 누르면 Wi-Fi 초기화
-//  - 내장 LED(GPIO21, LOW=켜짐): 천천히 깜빡임=설정 모드, 빠르게 깜빡임=접속 중, 켜짐=접속됨
+//  - 상태 LED: 천천히 깜빡임=설정 모드, 빠르게 깜빡임=접속 중, 켜짐=접속됨
 
 #include <Arduino.h>
 #include <WiFi.h>
@@ -20,6 +20,7 @@
 #include "esp_camera.h"
 #include "root_cas.h"
 
+
 #ifndef FW_VERSION
 #define FW_VERSION "0.0.0"
 #endif
@@ -27,37 +28,25 @@
 #define OTA_URL ""
 #endif
 
-// ---------- 핀 ----------
-static const int PIN_LED  = 21;  // 내장 LED (LOW = 켜짐)
-static const int PIN_BOOT = 0;   // BOOT 버튼 (누르면 LOW)
-
-// XIAO ESP32S3 Sense 카메라 핀 (Seeed 공식 배치)
-#define CAM_PIN_PWDN  -1
-#define CAM_PIN_RESET -1
-#define CAM_PIN_XCLK  10
-#define CAM_PIN_SIOD  40
-#define CAM_PIN_SIOC  39
-#define CAM_PIN_D7    48
-#define CAM_PIN_D6    11
-#define CAM_PIN_D5    12
-#define CAM_PIN_D4    14
-#define CAM_PIN_D3    16
-#define CAM_PIN_D2    18
-#define CAM_PIN_D1    17
-#define CAM_PIN_D0    15
-#define CAM_PIN_VSYNC 38
-#define CAM_PIN_HREF  47
-#define CAM_PIN_PCLK  13
+#include "board.h"
 
 static const int MAX_NETS = 4;
-static const char *AP_SSID = "XIAO-SETUP";
-static const char *AP_PASS = "xiao1234";
-static const char *HOSTNAME = "xiao";
+static const char *AP_SSID = "CHECKER-SETUP";
+static const char *AP_PASS = "checker1234";
+static const char *HOSTNAME = "checker";
 
 WebServer server(80);
 DNSServer dns;
 WiFiMulti wifiMulti;
 Preferences prefs;
+
+// LED는 상태가 바뀔 때만 실제로 씀 (Waveshare는 I2C로 켜고 끄기 때문)
+int ledState = -1;
+void led(bool on) {
+  if ((int)on == ledState) return;
+  ledState = on;
+  ledSet(on);
+}
 
 enum Mode { MODE_CONNECTING, MODE_ONLINE, MODE_PORTAL };
 Mode mode = MODE_CONNECTING;
@@ -124,8 +113,7 @@ void initCamera() {
   c.pin_d4 = CAM_PIN_D4; c.pin_d5 = CAM_PIN_D5; c.pin_d6 = CAM_PIN_D6; c.pin_d7 = CAM_PIN_D7;
   c.pin_xclk = CAM_PIN_XCLK; c.pin_pclk = CAM_PIN_PCLK;
   c.pin_vsync = CAM_PIN_VSYNC; c.pin_href = CAM_PIN_HREF;
-  c.pin_sccb_sda = CAM_PIN_SIOD; c.pin_sccb_scl = CAM_PIN_SIOC;
-  c.pin_pwdn = CAM_PIN_PWDN; c.pin_reset = CAM_PIN_RESET;
+  boardCameraBus(c);
   c.xclk_freq_hz = 20000000;
   c.pixel_format = PIXFORMAT_JPEG;
   c.frame_size = FRAMESIZE_UXGA;  // 최대 크기로 버퍼를 잡고, 이후 실제 크기는 sensor 설정으로 바꿈
@@ -209,7 +197,7 @@ String otaCheck(bool apply, String *latestOut = nullptr) {
   if (!apply) return "새 버전 " + latest + "이 있어요.";
 
   Serial.printf("OTA\tSTART\t%s\n", latest.c_str());
-  digitalWrite(PIN_LED, LOW);
+  led(true);
   WiFiClientSecure fwClient;
   fwClient.setCACert(ROOT_CAS);
   httpUpdate.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
@@ -242,6 +230,20 @@ String esc(const String &s) {
   return o;
 }
 
+String powerInfoHtml() {
+  String h = "보드: " BOARD_NAME;
+  if (hasBattery()) {
+    int raw = exio::adcRaw();
+    float v = batteryVolts(raw);
+    h += "<br>배터리: " + (raw < 0 ? String("읽기 실패") : String(v, 2) + " V (원시값 " + String(raw) + ")");
+    h += " <small>추정값 — 보정 전</small>";
+    int chg = chargingState();
+    h += "<br>충전 신호(CHG_DET): " + (chg < 0 ? String("읽기 실패") : String(chg));
+    h += "<br>PWR 버튼 신호: " + String(pwrKeyLevel()) + " <small>(눌렀을 때 바뀌는지 확인용)</small>";
+  }
+  return h;
+}
+
 void handleRootOnline() {
   String h = FPSTR(PAGE_HEAD);
   h += "<h1>XIAO 카메라 테스트</h1><div class='box'>";
@@ -249,7 +251,8 @@ void handleRootOnline() {
   h += camOk ? "<span class='ok'>정상 (" + camName + ")</span>"
              : "<span class='bad'>인식 실패 (오류 0x" + String(camErr, HEX) + ")</span>";
   h += "<br>Wi-Fi: " + esc(WiFi.SSID()) + " / " + WiFi.localIP().toString();
-  h += "<br>남은 PSRAM: " + String(ESP.getFreePsram() / 1024) + " KB</div>";
+  h += "<br>남은 PSRAM: " + String(ESP.getFreePsram() / 1024) + " KB";
+  h += "<br>" + powerInfoHtml() + "</div>";
   if (camOk) {
     h += "<div class='box'><select id='sz'><option value='vga'>640×480</option><option value='svga' selected>800×600</option>"
          "<option value='xga'>1024×768</option><option value='sxga'>1280×1024</option><option value='uxga'>1600×1200</option></select> "
@@ -260,7 +263,9 @@ void handleRootOnline() {
   h += "<div class='box'><button onclick=\"fetch('/ota/check').then(r=>r.text()).then(t=>{document.getElementById('o').textContent=t})\">업데이트 확인</button> "
        "<button onclick=\"if(confirm('새 버전이 있으면 설치하고 재시작할까요?')){document.getElementById('o').textContent='설치 중… 1~2분 뒤 새로고침하세요';fetch('/ota/run',{method:'POST'}).then(r=>r.text()).then(t=>{document.getElementById('o').textContent=t})}\">업데이트 설치</button>"
        "<p id='o'></p></div>";
-  h += "<div class='box'><button style='background:#9b2c2c' onclick=\"if(confirm('저장된 Wi-Fi를 모두 지우고 설정 모드로 재시작할까요?'))fetch('/wifi/reset',{method:'POST'})\">Wi-Fi 초기화</button></div>";
+  h += "<div class='box'><button style='background:#9b2c2c' onclick=\"if(confirm('저장된 Wi-Fi를 모두 지우고 설정 모드로 재시작할까요?'))fetch('/wifi/reset',{method:'POST'})\">Wi-Fi 초기화</button>";
+  if (hasBattery()) h += " <button style='background:#555' onclick=\"if(confirm('전원을 끌까요? (USB가 꽂혀 있으면 꺼지지 않아요)'))fetch('/power/off',{method:'POST'})\">전원 끄기</button>";
+  h += "</div>";
   h += "</body></html>";
   server.send(200, "text/html; charset=utf-8", h);
 }
@@ -315,7 +320,7 @@ void handleSave() {
   saveNet(s, p);
   String h = FPSTR(PAGE_HEAD);
   h += "<h1>저장했어요</h1><div class='box'><b>" + esc(s) + "</b>을(를) 저장했어요. 3초 뒤 재시작해서 접속을 시도해요.<br><br>"
-       "폰을 그 Wi-Fi(또는 핫스팟)에 연결한 뒤 <b>http://xiao.local</b> 로 들어가세요.<br>"
+       "폰을 그 Wi-Fi(또는 핫스팟)에 연결한 뒤 <b>http://checker.local</b> 로 들어가세요.<br>"
        "<small>접속에 실패하면 다시 XIAO-SETUP이 켜져요.</small></div></body></html>";
   server.send(200, "text/html; charset=utf-8", h);
   portalRebootAt = millis() + 3000;
@@ -333,13 +338,18 @@ void handleWifiReset() {
 // ======================================================================
 void startOnline() {
   mode = MODE_ONLINE;
-  digitalWrite(PIN_LED, LOW);
+  led(true);
   if (MDNS.begin(HOSTNAME)) MDNS.addService("http", "tcp", 80);
   server.on("/", HTTP_GET, handleRootOnline);
   server.on("/capture", HTTP_GET, handleCapture);
   server.on("/ota/check", HTTP_GET, [] { server.send(200, "text/plain; charset=utf-8", otaCheck(false)); });
   server.on("/ota/run", HTTP_POST, [] { server.send(200, "text/plain; charset=utf-8", otaCheck(true)); });
   server.on("/wifi/reset", HTTP_POST, handleWifiReset);
+  server.on("/power/off", HTTP_POST, [] {
+    server.send(200, "text/plain; charset=utf-8", "전원을 꺼요");
+    delay(300);
+    boardPowerOff();
+  });
   server.onNotFound([] { server.send(404, "text/plain", "not found"); });
   server.begin();
   Serial.printf("IP\t%s\n", WiFi.localIP().toString().c_str());
@@ -378,7 +388,7 @@ bool connectSaved(unsigned long timeoutMs) {
   }
   unsigned long t0 = millis();
   while (millis() - t0 < timeoutMs) {
-    digitalWrite(PIN_LED, (millis() / 150) % 2);
+    led((millis() / 150) % 2);
     if (wifiMulti.run(3000) == WL_CONNECTED) return true;
   }
   return false;
@@ -403,6 +413,9 @@ void handleSerialLine(String line) {
                   mode == MODE_ONLINE ? WiFi.localIP().toString().c_str() : "-",
                   camOk ? camName.c_str() : "FAIL",
                   mode == MODE_PORTAL ? "PORTAL" : (mode == MODE_ONLINE ? "ONLINE" : "CONNECTING"));
+  } else if (line == "POWER") {
+    int raw = exio::adcRaw();
+    Serial.printf("POWER\t%d\t%.2f\t%d\t%d\n", raw, batteryVolts(raw), chargingState(), pwrKeyLevel());
   } else if (line == "RESETWIFI") {
     clearNets();
     Serial.println("CLEARED");
@@ -443,15 +456,15 @@ void pollBootButton() {
   // 누르고 있는 동안 LED로 단계 표시: 3초 지나면 빠른 깜빡임, 8초 지나면 꺼짐
   if (down && downAt) {
     unsigned long held = millis() - downAt;
-    if (held >= 8000) digitalWrite(PIN_LED, HIGH);
-    else if (held >= 3000) digitalWrite(PIN_LED, (millis() / 80) % 2);
+    if (held >= 8000) led(false);
+    else if (held >= 3000) led((millis() / 80) % 2);
   }
 }
 
 // ======================================================================
 void setup() {
-  pinMode(PIN_LED, OUTPUT);
-  digitalWrite(PIN_LED, HIGH);
+  boardEarlyInit();
+  led(false);
   pinMode(PIN_BOOT, INPUT_PULLUP);
   Serial.begin(115200);
   delay(300);
@@ -469,7 +482,7 @@ void loop() {
   pollBootButton();
   if (mode == MODE_PORTAL) {
     dns.processNextRequest();
-    digitalWrite(PIN_LED, (millis() / 700) % 2);
+    led((millis() / 700) % 2);
     if (portalRebootAt && (long)(millis() - portalRebootAt) > 0) ESP.restart();
   } else if (mode == MODE_ONLINE) {
     if (WiFi.status() != WL_CONNECTED) {

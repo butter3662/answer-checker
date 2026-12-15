@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>XIAO 답 확인 기기 — 펌웨어 설치</title>
+<title>답 확인 기기 — 펌웨어 설치</title>
 <script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
 <style>
   body{font-family:system-ui,-apple-system,"Apple SD Gothic Neo",sans-serif;max-width:680px;margin:0 auto;padding:24px 16px;background:#0f1115;color:#e8e8e8;line-height:1.6}
@@ -22,16 +22,16 @@
 </style>
 </head>
 <body>
-<h1>XIAO 답 확인 기기</h1>
-<div class="sub">펌웨어 설치 페이지 · 버전 <span id="ver">0.1.0</span> · 크롬 또는 엣지(PC)에서 열어 주세요</div>
+<h1>답 확인 기기</h1>
+<div class="sub">펌웨어 설치 페이지 · Waveshare ESP32-S3-CAM 보드용 · 버전 <span id="ver">0.2.0</span> · 크롬 또는 엣지(PC)에서 열어 주세요</div>
 
 <div class="card warn" id="nosupport" hidden>이 브라우저는 USB 연결을 지원하지 않아요. PC의 크롬이나 엣지로 열어 주세요.</div>
 
 <h2>1. 펌웨어 설치 (처음 한 번)</h2>
 <div class="card">
   <ol>
-    <li>XIAO를 USB-C <b>데이터 케이블</b>로 PC에 연결해요. (충전 전용 케이블은 인식이 안 돼요)</li>
-    <li>아래 <b>설치</b> 버튼 → 목록에서 <b>USB JTAG/serial debug unit</b>(또는 비슷한 이름)을 고르고 연결해요.</li>
+    <li>카메라 필름 케이블을 보드의 CAMERA 커넥터에 끼운 뒤, 보드를 USB-C <b>데이터 케이블</b>로 PC에 연결해요. (충전 전용 케이블은 인식이 안 돼요)</li>
+    <li>아래 <b>설치</b> 버튼 → 목록에서 <b>USB JTAG/serial debug unit</b>(또는 비슷한 이름)을 고르고 연결해요. 처음 설치할 때는 “기기 초기화(Erase)”에 체크하세요.</li>
     <li>“설치”를 누르면 1~2분 걸려요. 끝나면 창을 닫아요.</li>
   </ol>
   <esp-web-install-button manifest="manifest.json">
@@ -39,7 +39,7 @@
     <span slot="unsupported">이 브라우저에선 설치할 수 없어요 (PC 크롬/엣지 필요)</span>
     <span slot="not-allowed">https 주소에서만 설치할 수 있어요</span>
   </esp-web-install-button>
-  <p class="sub" style="font-size:14px">목록에 안 나오거나 연결이 실패하면: 보드의 <b>B</b>(BOOT) 버튼을 누른 채로 USB를 꽂고, 손을 뗀 뒤 다시 시도하세요. 설치가 끝나면 보드의 <b>R</b>(RESET) 버튼을 한 번 눌러 주세요.</p>
+  <p class="sub" style="font-size:14px">목록에 안 나오거나 연결이 실패하면: 보드의 <b>BOOT</b> 버튼을 누른 채로 USB를 꽂고, 손을 뗀 뒤 다시 시도하세요. 설치가 끝나면 USB를 뽑았다가 다시 꽂아 주세요.</p>
 </div>
 
 <h2>2. Wi-Fi 넣기 · 카메라 확인</h2>
@@ -47,6 +47,7 @@
   <p class="sub" style="margin-top:0">설치 창을 닫은 뒤 진행하세요. Wi-Fi는 최대 4개까지 기억해요 (집 Wi-Fi + 폰 핫스팟 등).</p>
   <button id="connect">기기 연결</button>
   <button id="status" disabled>상태 확인</button>
+  <button id="power" disabled>배터리 확인</button>
   <div id="state" style="margin:8px 0">연결 안 됨</div>
   <label>Wi-Fi 이름(SSID)</label>
   <input id="ssid" autocomplete="off">
@@ -61,10 +62,11 @@
 <h2>3. 그다음부터는 컴퓨터 없이</h2>
 <div class="card">
   <ul>
-    <li>폰을 기기와 같은 Wi-Fi(또는 기기가 붙은 핫스팟)에 두고 <b>http://xiao.local</b> 에 들어가면 카메라 테스트·업데이트 버튼이 있어요.</li>
-    <li>저장된 Wi-Fi가 하나도 안 잡히면 기기가 <b>XIAO-SETUP</b> Wi-Fi(비밀번호 <b>xiao1234</b>)를 켜요. 폰으로 거기 붙으면 설정 화면이 떠요.</li>
+    <li>폰을 기기와 같은 Wi-Fi(또는 기기가 붙은 핫스팟)에 두고 <b>http://checker.local</b> 에 들어가면 카메라 테스트·배터리 상태·업데이트 버튼이 있어요.</li>
+    <li>저장된 Wi-Fi가 하나도 안 잡히면 기기가 <b>CHECKER-SETUP</b> Wi-Fi(비밀번호 <b>checker1234</b>)를 켜요. 폰으로 거기 붙으면 설정 화면이 떠요.</li>
     <li><b>BOOT 버튼 3초</b>: 새 펌웨어가 있으면 인터넷으로 받아서 설치 · <b>8초</b>: Wi-Fi 초기화</li>
-    <li>LED: 천천히 깜빡임 = 설정 모드 · 빠르게 깜빡임 = 접속 중 · 켜짐 = 접속됨</li>
+    <li>PWR 표시등: 천천히 깜빡임 = 설정 모드 · 빠르게 깜빡임 = 접속 중 · 켜짐 = 접속됨</li>
+    <li>배터리로 켤 때는 측면 <b>PWR</b> 버튼을 눌러요.</li>
   </ul>
 </div>
 
@@ -78,7 +80,7 @@ if (!('serial' in navigator)) $('nosupport').hidden = false;
 
 function log(s){ logEl.textContent += s + '\n'; logEl.scrollTop = logEl.scrollHeight; }
 function setState(html){ $('state').innerHTML = html; }
-function enable(on){ ['status','save','reset'].forEach(i => $(i).disabled = !on); }
+function enable(on){ ['status','save','reset','power'].forEach(i => $(i).disabled = !on); }
 
 async function openPort(p){
   port = p;
@@ -127,6 +129,9 @@ function handleLine(line){
   } else if (f[0] === 'IP'){
     showLink(f[1]);
     send('STATUS');
+  } else if (f[0] === 'POWER'){
+    const [ , raw, v, chg, key ] = f;
+    $('link').innerHTML = `배터리 ${raw < 0 ? '읽기 실패' : v + ' V (원시값 ' + raw + ', 보정 전 추정)'} · 충전 신호 ${chg} · PWR 버튼 신호 ${key}`;
   } else if (f[0] === 'SAVED'){
     setState('저장했어요. 기기가 재시작하며 접속을 시도해요… (최대 20초)');
   } else if (f[0] === 'PORTAL'){
@@ -135,7 +140,7 @@ function handleLine(line){
 }
 
 function showLink(ip){
-  $('link').innerHTML = `카메라 테스트: <a href="http://${ip}/" target="_blank">http://${ip}/</a> 또는 <a href="http://xiao.local/" target="_blank">http://xiao.local/</a><br><span class="sub">이 PC가 같은 Wi-Fi에 있어야 열려요.</span>`;
+  $('link').innerHTML = `카메라 테스트: <a href="http://${ip}/" target="_blank">http://${ip}/</a> 또는 <a href="http://checker.local/" target="_blank">http://checker.local/</a><br><span class="sub">이 PC가 같은 Wi-Fi에 있어야 열려요.</span>`;
 }
 
 async function send(cmd){
@@ -159,6 +164,7 @@ $('connect').onclick = async () => {
   }catch(e){ setState('<span class="bad">연결 실패: ' + e.message + '</span> — 설치 창이 열려 있으면 닫고 다시 시도하세요.'); }
 };
 $('status').onclick = () => send('STATUS');
+$('power').onclick = () => send('POWER');
 $('save').onclick = () => {
   const s = $('ssid').value.trim(), p = $('pass').value;
   if (!s) { alert('Wi-Fi 이름을 입력해 주세요'); return; }
