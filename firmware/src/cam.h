@@ -22,20 +22,28 @@ inline bool looksStuck(camera_fb_t *fb) {
   if (!rgb) return false;
   bool ok = jpg2rgb565(fb->buf, fb->len, rgb, JPG_SCALE_8X);
   if (!ok) { free(rgb); lastCheck = "해석 실패"; return false; }
-  double sr = 0, sg = 0, sb = 0, sy = 0, syy = 0;
-  size_t n = 0;
-  for (size_t i = 0; i < w * h; i += 4) {  // 4픽셀마다 하나
-    uint16_t c = ((uint16_t)rgb[2 * i] << 8) | rgb[2 * i + 1];
-    double r = ((c >> 11) & 0x1F) * 255.0 / 31, g = ((c >> 5) & 0x3F) * 255.0 / 63, b = (c & 0x1F) * 255.0 / 31;
-    double y = 0.299 * r + 0.587 * g + 0.114 * b;
-    sr += r; sg += g; sb += b; sy += y; syy += y * y; n++;
+  // RGB565 바이트 순서를 확신할 수 없어 두 순서로 모두 계산 — 진짜 순서로 읽은 쪽만 보라색·매끈하게 나옴
+  bool stuck = false;
+  String rep;
+  for (int order = 0; order < 2; order++) {
+    double sr = 0, sg = 0, sb = 0, sy = 0, syy = 0;
+    size_t n = 0;
+    for (size_t i = 0; i < w * h; i += 4) {  // 4픽셀마다 하나
+      uint8_t b0 = rgb[2 * i], b1 = rgb[2 * i + 1];
+      uint16_t c = order == 0 ? ((uint16_t)b0 << 8) | b1 : ((uint16_t)b1 << 8) | b0;
+      double r = ((c >> 11) & 0x1F) * 255.0 / 31, g = ((c >> 5) & 0x3F) * 255.0 / 63, b = (c & 0x1F) * 255.0 / 31;
+      double y = 0.299 * r + 0.587 * g + 0.114 * b;
+      sr += r; sg += g; sb += b; sy += y; syy += y * y; n++;
+    }
+    if (!n) continue;
+    double mr = sr / n, mg = sg / n, mb = sb / n, my = sy / n;
+    double sd = sqrt(max(0.0, syy / n - my * my));
+    bool st = mr > mg + 15 && mb > mg + 15 && sd < 30;
+    stuck = stuck || st;
+    rep += String(order ? " | " : "") + "R" + String((int)mr) + " G" + String((int)mg) + " B" + String((int)mb) + " 편차" + String((int)sd);
   }
   free(rgb);
-  if (!n) return false;
-  double mr = sr / n, mg = sg / n, mb = sb / n, my = sy / n;
-  double sd = sqrt(max(0.0, syy / n - my * my));
-  bool stuck = mr > mg + 25 && mb > mg + 25 && sd < 22;
-  lastCheck = "R" + String((int)mr) + " G" + String((int)mg) + " B" + String((int)mb) + " 밝기편차 " + String((int)sd) + (stuck ? " → 먹통" : "");
+  lastCheck = rep + (stuck ? " → 먹통" : "");
   return stuck;
 }
 
