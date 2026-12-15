@@ -580,9 +580,9 @@ void showResult(const ai::Result &r) {
   else oled::show(String(r.num) + "번 실패", r.err.substring(0, 30));
 }
 // 정답을 LED로 표시 (처음부터 다시 재생)
-void playResultLed() {
+void playResultLed(bool intro = true) {
   if (!hasRes) return;
-  if (lastRes.ok) ledui::answer(lastRes.answer);
+  if (lastRes.ok) ledui::answer(lastRes.answer, intro);
   else ledui::fail();
 }
 
@@ -682,7 +682,7 @@ void pollButtons() {
       Serial.println("BTN\tREPLAY");
       ui = UI_RESULT;
       showResult(lastRes);
-      playResultLed();
+      playResultLed(false);  // 다시 보기: 처음 5번 점멸 없이
     }
   }
 #if defined(BOARD_WAVESHARE_S3CAM)

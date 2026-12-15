@@ -110,12 +110,13 @@ inline bool parseInt(const String &a, bool &neg, String &digits) {
 }
 
 // 정답 표시: 정수가 아니면 실패 신호. 반환값 = 정답으로 표시했는지
-inline bool answer(const String &a) {
+// intro=false: 다시 보기 — 처음의 5번 점멸은 빼고 2초 대기부터
+inline bool answer(const String &a, bool intro = true) {
   bool neg;
   String d;
   if (!parseInt(a, neg, d)) { fail(); return false; }
   std::vector<Step> s;
-  blinks(s, 5, 150, 150);          // (2) 끝남 알림 1.5초
+  if (intro) blinks(s, 5, 150, 150);  // (2) 끝남 알림 1.5초 (다시 보기 땐 생략)
   add(s, false, 2000);             //     2초 대기
   if (neg || d == "0") {           // 0 또는 음수 표시
     blinks(s, 4, 125, 125);        //     1초 동안 4번
