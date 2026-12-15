@@ -35,6 +35,7 @@
 #include "battlog.h"
 #include "oled.h"
 #include "ai.h"
+#include "cloud.h"
 
 static const int MAX_NETS = 4;
 static const char *AP_SSID = "CHECKER-SETUP";
@@ -615,6 +616,7 @@ void playResultLed(bool intro = true) {
 
 void runSolve(int num) {
   ui = UI_BUSY;
+  if (ai::loggedIn()) cloud::setBusy("solving");  // 원격 페이지에 '풀이 중' 표시
   oled::show(String(num) + "번 촬영 중", "카메라 그대로");
   ledui::shooting();
   ai::onCaptured = [] { ledui::computing(); oled::show("풀이 중", "카메라 내려도 돼요"); };
@@ -628,7 +630,20 @@ void runSolve(int num) {
   showResult(lastRes);
   playResultLed();
   ui = UI_RESULT;
+  cloud::pendingPublish = true;  // 결과·사진을 원격 페이지에 올림 (loop에서)
 }
+
+#if defined(BOARD_WAVESHARE_S3CAM)
+volatile uint32_t pwrRelCnt = 0;
+volatile unsigned long pwrDownAt = 0, pwrUpAt = 0;
+volatile bool pwrIsDown = false;
+void IRAM_ATTR pwrIsr() {
+  bool down = gpio_get_level((gpio_num_t)PIN_PWR_KEY) != pwrIdle;
+  unsigned long t = (unsigned long)(esp_timer_get_time() / 1000);
+  if (down && !pwrIsDown) { pwrDownAt = t; pwrIsDown = true; }
+  else if (!down && pwrIsDown) { pwrUpAt = t; pwrIsDown = false; pwrRelCnt++; }
+}
+#endif
 
 struct Btn {
   bool down = false;
@@ -719,24 +734,26 @@ void pollButtons() {
     }
   }
 #if defined(BOARD_WAVESHARE_S3CAM)
-  // PWR
-  bool pd = digitalRead(PIN_PWR_KEY) != pwrIdle;
-  // 전원을 켤 때 누른 PWR을 계속 누르고 있으면 끄기로 오인할 수 있어서, 한 번 손을 뗀 뒤부터 받음
-  static bool pwrArmed = false;
-  if (!pd) pwrArmed = true;
-  if (!pwrArmed) pd = false;
-  if (pd && !bPwr.down) { bPwr.down = true; bPwr.at = now; bPwr.hinted = false; bPwr.offFired = false; }
+  // PWR — 누름/뗌은 인터럽트가 기록한 시각을 씀
+  static uint32_t seenRel = 0;
+  bool pd = pwrIsDown;
+  if (pd && !bPwr.down) { bPwr.down = true; bPwr.at = pwrDownAt; bPwr.hinted = false; bPwr.offFired = false; }
   if (pd && bPwr.down && !bPwr.hinted && now - bPwr.at >= 2000) { bPwr.hinted = true; oled::show("전원 끄기", "계속 누르세요"); }
   if (pd && bPwr.down && !bPwr.offFired && now - bPwr.at >= POWER_OFF_MS) { bPwr.offFired = true; powerOffNow(); }
-  if (!pd && bPwr.down) {
+  while (seenRel != pwrRelCnt) {
+    seenRel = pwrRelCnt;
+    unsigned long held = pwrUpAt - pwrDownAt;
+    bool fired = bPwr.offFired;
+    bool hinted = bPwr.hinted;
     bPwr.down = false;
-    unsigned long held = now - bPwr.at;
-    lastRel = now;
-    if (!bPwr.offFired && held >= 30) {
-      if (bPwr.hinted && ui != UI_INPUT) showIdle();
+    bPwr.offFired = false;
+    lastRel = pwrUpAt;
+    if (!fired && held >= 30 && held < POWER_OFF_MS) {
+      if (hinted && ui != UI_INPUT) showIdle();
       onPwrRelease(held);
     }
   }
+  if (!pd) bPwr.down = false;
 #endif
   pollEntry(now);
 }
@@ -817,6 +834,62 @@ void handleSolveStatus() {
 }
 
 // ======================================================================
+// ---------- 원격 조작 (ai-cam 페이지, Supabase 경유) ----------
+void cloudPoll() {
+  if (mode != MODE_ONLINE || !ai::loggedIn() || ui == UI_BUSY || WiFi.status() != WL_CONNECTED) return;
+  unsigned long now = millis();
+  if (cloud::pendingPublish) {
+    cloud::pendingPublish = false;
+    cloud::publishResult(lastRes);
+    cloud::finishCmd(lastRes.ok ? "정답 " + lastRes.answer : "실패");
+    return;
+  }
+  if (ui == UI_INPUT) return;  // 번호 입력 중엔 네트워크로 멈추지 않게
+  if (!cloud::lastBeat || now - cloud::lastBeat > 30000) {
+    cloud::lastBeat = now;
+    int p = hasBattery() ? batt::percent() : -1;
+    cloud::beat(FW_VERSION, p, batt::volts, batt::charging(), nullptr);
+    return;
+  }
+  if (now - cloud::lastPoll < 3000) return;
+  cloud::lastPoll = now;
+  String cmd;
+  JsonDocument arg;
+  if (!cloud::fetchCmd(cmd, arg)) return;
+  Serial.println("CLOUD\tCMD\t" + cmd);
+  if (cmd == "solve") {
+    int n = arg["n"] | 0;
+    if (n < 1 || n > 999) { cloud::finishCmd("번호는 1~999"); return; }
+    runSolve(n);  // 끝나면 pendingPublish → 다음 loop에서 결과 올리고 명령 완료
+  } else if (cmd == "replay") {
+    if (hasRes) { ui = UI_RESULT; showResult(lastRes); playResultLed(false); }
+    cloud::finishCmd(hasRes ? "다시 보기" : "아직 결과 없음");
+  } else if (cmd == "photo") {
+    ui = UI_BUSY;
+    ledui::shooting();
+    size_t len = 0;
+    String err;
+    uint8_t *img = ai::captureCopy(len, err);
+    ledui::off();
+    ui = UI_IDLE;
+    if (!img) { cloud::finishCmd("촬영 실패: " + err); return; }
+    if (ai::lastImg) free(ai::lastImg);
+    ai::lastImg = img;
+    ai::lastImgLen = len;
+    bool up = cloud::uploadPhoto();
+    JsonDocument d;
+    d["info"]["photo_at"] = cloud::isoNow();
+    d["info"]["fw"] = FW_VERSION;
+    if (up) cloud::putState(d);
+    cloud::finishCmd(up ? "사진 올림" : "사진 올리기 실패");
+  } else if (cmd == "update") {
+    cloud::finishCmd("업데이트 시작");
+    otaCheck(true);
+  } else {
+    cloud::finishCmd("모르는 명령");
+  }
+}
+
 void setup() {
   boardEarlyInit();
   ledui::begin();
@@ -829,6 +902,8 @@ void setup() {
 #if defined(BOARD_WAVESHARE_S3CAM)
   delay(200);
   pwrIdle = 1;  // 안 눌렀을 때 1 (실측). 부팅 때 누르고 있으면 잘못 기억할 수 있어 고정값 사용
+  // 켤 때 누른 PWR을 아직 누르고 있으면 '누름'으로 기록하지 않음 → 그 뗌은 무시됨
+  attachInterrupt(digitalPinToInterrupt(PIN_PWR_KEY), pwrIsr, CHANGE);
 #endif
   oled::begin();
   oled::show("답 확인기 " FW_VERSION, "시작 중...");
@@ -848,6 +923,7 @@ void setup() {
 void loop() {
   pollSerial();
   pollButtons();
+  cloudPoll();
   if (mode == MODE_PORTAL) {
     dns.processNextRequest();
     if (portalRebootAt && (long)(millis() - portalRebootAt) > 0) ESP.restart();

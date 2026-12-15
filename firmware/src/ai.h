@@ -362,7 +362,9 @@ inline int candidates(String *out, int maxN, String &note) {
   return n;
 }
 
-inline void (*onCaptured)() = nullptr;  // 촬영이 끝나면 부름 (LED 표시 전환용)
+inline void (*onCaptured)() = nullptr;
+inline uint8_t *lastImg = nullptr;  // 마지막으로 찍은 사진 (PSRAM)
+inline size_t lastImgLen = 0;
 
 inline Result solve(int num) {
   Result r;
@@ -454,7 +456,10 @@ inline Result solve(int num) {
     Serial.println("AI\tNEXT\t" + model + "\t" + why);
     if (why.startsWith("로그인") || why == "서버 주소 오류") break;  // 모델을 바꿔도 소용없는 오류
   }
-  free(img);
+  // 마지막 사진은 원격 페이지에 올리려고 보관 (이전 것은 버림)
+  if (lastImg) free(lastImg);
+  lastImg = img;
+  lastImgLen = len;
   if (!r.ok) r.err = "모든 모델 실패 — " + tried + (note.length() ? " (" + note + ")" : String(""));
   r.ms = millis() - t0;
   return r;
