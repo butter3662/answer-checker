@@ -32,6 +32,7 @@
 #include "cam.h"
 #include "battery.h"
 #include "ledui.h"
+#include "battlog.h"
 #include "oled.h"
 #include "ai.h"
 
@@ -272,6 +273,7 @@ String powerInfoHtml() {
       if (batt::charging()) h += " <span class='ok'>충전 중</span> <small>— 충전 중엔 전압이 높게 읽혀서 0.28V를 빼고 추정한 값</small>";
       else if (p <= 5) h += " <span class='bad'>충전 필요</span>";
     }
+    h += "<br><small><a href='/batlog' style='color:#63b3ed'>배터리 기록 보기</a></small>";
     h += "<br><small>1100mAh 기준, 100mAh 남으면 0% · 원시값 " + String(exio::adcRaw()) + " · CHG 1이 나온 횟수 " + String(chgOnes()) + "/20</small>";
   }
   return h;
@@ -409,6 +411,7 @@ void handleWifiReset() {
 void startOnline() {
   mode = MODE_ONLINE;
   ledui::off();
+  configTzTime("KST-9", "pool.ntp.org", "time.google.com");  // 배터리 기록에 실제 시각을 남기려고
   if (MDNS.begin(HOSTNAME)) MDNS.addService("http", "tcp", 80);
   server.on("/", HTTP_GET, handleRootOnline);
   server.on("/capture", HTTP_GET, handleCapture);
@@ -435,6 +438,21 @@ void startOnline() {
   server.on("/logout", HTTP_POST, [] { ai::logout(); redirectTo("/settings"); });
   server.on("/solve", HTTP_POST, handleSolve);
   server.on("/solve/status", HTTP_GET, handleSolveStatus);
+  server.on("/batlog", HTTP_GET, [] {
+    if (!battlog::ok) { server.send(500, "text/plain; charset=utf-8", "기록 저장소를 못 열었어요"); return; }
+    String all;
+    for (const char *p : {battlog::OLD, battlog::PATH}) {
+      File f = LittleFS.open(p, "r");
+      if (!f) continue;
+      String s = f.readString();
+      f.close();
+      if (all.length() && s.startsWith("time,")) s = s.substring(s.indexOf('\n') + 1);  // 머리줄 한 번만
+      all += s;
+    }
+    server.sendHeader("Content-Disposition", "inline; filename=batt.csv");
+    server.send(200, "text/plain; charset=utf-8", all);
+  });
+  server.on("/batlog/clear", HTTP_POST, [] { battlog::clear(); server.send(200, "text/plain; charset=utf-8", "배터리 기록을 지웠어요"); });
   server.on("/solve/raw", HTTP_GET, [] { server.send(200, "text/plain; charset=utf-8", hasRes ? lastRes.raw : String("아직 없음")); });
   server.on("/models/gemini", HTTP_GET, [] {
     String err, o = ai::refreshGeminiOrder(err);
@@ -655,6 +673,7 @@ void pollEntry(unsigned long now) {
 void powerOffNow() {
   Serial.println("BTN\tPOWEROFF");
   oled::show("전원 끄는 중", "");
+  battlog::mark("power_off");
   {  // 꺼지기 전 알림: 1.5초 동안 3번 깜빡임
     std::vector<ledui::Step> s;
     ledui::blinks(s, 3, 250, 250);
@@ -805,6 +824,8 @@ void setup() {
   oled::begin();
   oled::show("답 확인기 " FW_VERSION, "시작 중...");
   ai::load();
+  battlog::begin();
+  battlog::mark("boot");
   initCamera();
 
   mode = MODE_CONNECTING;
@@ -831,6 +852,7 @@ void loop() {
     }
   }
   server.handleClient();
+  if (hasBattery()) battlog::poll();
   {  // 대기 화면의 배터리 % 를 30초마다 갱신
     static unsigned long lastIdle = 0;
     if (ui == UI_IDLE && mode == MODE_ONLINE && millis() - lastIdle > 30000) { lastIdle = millis(); showIdle(); }
