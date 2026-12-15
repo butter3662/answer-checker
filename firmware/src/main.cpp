@@ -293,7 +293,7 @@ void handleRootOnline() {
        ".catch(()=>setTimeout(poll,2000))};setTimeout(poll,3000)}))"
        ".catch(e=>{o.textContent='연결 오류: '+e.message})}</script>"
        "<p id='sr' style='font-size:20px'>" + (hasRes ? esc(resultText(lastRes)) : String("")) + "</p>"
-       "<a href='/settings' style='color:#63b3ed'>설정 (로그인·서버)</a></div>";
+       "<a href='/solve/raw' style='color:#63b3ed'>AI 풀이 보기</a> · <a href='/settings' style='color:#63b3ed'>설정 (로그인·서버)</a></div>";
   if (camOk) {
     h += "<div class='box'><select id='sz'><option value='vga'>640×480</option><option value='svga'>800×600</option>"
          "<option value='xga'>1024×768</option><option value='sxga'>1280×1024</option><option value='uxga'>1600×1200</option><option value='qxga' selected>2048×1536</option><option value='qsxga'>2592×1944 (최대)</option></select> "
@@ -429,6 +429,7 @@ void startOnline() {
   server.on("/logout", HTTP_POST, [] { ai::logout(); redirectTo("/settings"); });
   server.on("/solve", HTTP_POST, handleSolve);
   server.on("/solve/status", HTTP_GET, handleSolveStatus);
+  server.on("/solve/raw", HTTP_GET, [] { server.send(200, "text/plain; charset=utf-8", hasRes ? lastRes.raw : String("아직 없음")); });
   server.on("/models", HTTP_GET, [] {
     String err, l = ai::listModels(err);
     if (!l.length()) server.send(500, "text/plain; charset=utf-8", "목록 실패: " + (err.length() ? err : String("비어 있음")));

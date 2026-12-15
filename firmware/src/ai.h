@@ -180,6 +180,7 @@ struct Result {
   bool ok = false;
   int num = 0;
   String answer, model, err;
+  String raw;  // 모델이 쓴 전체 풀이 (웹에서 확인용, 앞부분만)
   unsigned long ms = 0;
   size_t imgBytes = 0;
 };
@@ -198,24 +199,40 @@ inline uint8_t *captureCopy(size_t &len, String &err) {
   return copy;
 }
 
+// 풀이 없이 답만 쓰게 하면 정확도가 크게 떨어져서, 문제를 옮겨 적고 → 풀고 → 검산한 뒤
+// 마지막 줄에 "최종답: …"을 쓰게 한다. 기기는 그 줄만 화면에 보여 준다.
 inline String promptFor(int num) {
-  return "이 사진은 시험지다. 사진 속 " + String(num) +
-         "번 문제를 찾아 정확히 풀고, 최종 정답만 출력하라. "
-         "객관식이면 정답 선택지 번호를 숫자 하나로만 쓴다(예: 3). "
-         "주관식이면 최종 값만 쓴다(예: 15). 풀이, 설명, 단위, 문장은 절대 쓰지 마라. " +
-         String(num) + "번 문제가 사진에 없거나 읽을 수 없으면 '없음'이라고만 써라.";
+  String n = String(num);
+  return "이 사진은 한국 시험지다. 사진 속 " + n + "번 문제를 풀어라.\n"
+         "1) 먼저 " + n + "번 문제의 식, 조건, 선택지를 사진에 보이는 그대로 정확히 옮겨 적어라. "
+         "분수·지수·부등호·괄호를 특히 주의해서 읽어라.\n"
+         "2) 단계별로 풀어라.\n"
+         "3) 구한 답을 조건에 다시 넣어 검산하라.\n"
+         "4) 맨 마지막 줄에 '최종답: X' 형식으로 한 줄만 써라. 객관식이면 X는 선택지 번호 숫자 하나(예: 최종답: 3), "
+         "주관식이면 X는 최종 값(예: 최종답: 15).\n" +
+         n + "번 문제가 사진에 없거나 읽을 수 없으면 마지막 줄에 '최종답: 없음'이라고 써라.";
 }
 
-// 모델 답에서 마지막 줄만 깔끔하게 남김
+// 모델 답에서 "최종답:" 뒤만 깔끔하게 남김 (없으면 마지막 줄)
 inline String cleanAnswer(String a) {
   a.replace("\r", "");
-  a.trim();
-  int nl = a.lastIndexOf('\n');
-  if (nl >= 0) a = a.substring(nl + 1);
   a.replace("**", "");
-  a.replace("정답:", "");
-  a.replace("정답", "");
-  a.replace("답:", "");
+  a.trim();
+  int k = a.lastIndexOf("최종답");
+  if (k >= 0) {
+    a = a.substring(k + String("최종답").length());
+    int nl = a.indexOf('\n');
+    if (nl >= 0) a = a.substring(0, nl);
+    a.replace(":", "");
+  } else {
+    int nl = a.lastIndexOf('\n');
+    if (nl >= 0) a = a.substring(nl + 1);
+    a.replace("정답:", "");
+    a.replace("답:", "");
+  }
+  a.replace("$", "");
+  a.replace("\\boxed{", "");
+  a.replace("}", "");
   a.trim();
   if (a.length() > 40) a = a.substring(0, 40);
   return a;
@@ -236,7 +253,7 @@ inline Result solve(int num) {
   // 요청 본문: 이미지 자리만 비워 두고 JSON을 만든 뒤, 그 자리를 base64로 채움
   JsonDocument d;
   d["model"] = cfg.model;
-  d["max_tokens"] = 4000;
+  d["max_tokens"] = 8000;
   JsonArray msgs = d["messages"].to<JsonArray>();
   JsonObject m = msgs.add<JsonObject>();
   m["role"] = "user";
@@ -285,6 +302,7 @@ inline Result solve(int num) {
       break;
     }
     String ans = rd["choices"][0]["message"]["content"] | "";
+    r.raw = ans.length() > 3000 ? ans.substring(0, 3000) : ans;
     r.answer = cleanAnswer(ans);
     r.model = served.length() ? served : String(rd["model"] | "");
     r.ok = r.answer.length() > 0;
