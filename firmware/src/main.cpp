@@ -655,8 +655,13 @@ void pollEntry(unsigned long now) {
 void powerOffNow() {
   Serial.println("BTN\tPOWEROFF");
   oled::show("전원 끄는 중", "");
+  {  // 꺼지기 전 알림: 1.5초 동안 3번 깜빡임
+    std::vector<ledui::Step> s;
+    ledui::blinks(s, 3, 250, 250);
+    ledui::play(s, false);
+  }
+  delay(1550);
   ledui::solid(false);
-  delay(700);
   oled::off();
   boardPowerOff();
   delay(1500);
