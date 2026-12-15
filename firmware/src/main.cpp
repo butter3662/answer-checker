@@ -29,6 +29,8 @@
 #endif
 
 #include "board.h"
+#include "ai.h"
+#include "oled.h"
 
 static const int MAX_NETS = 4;
 static const char *AP_SSID = "CHECKER-SETUP";
@@ -39,6 +41,18 @@ WebServer server(80);
 DNSServer dns;
 WiFiMulti wifiMulti;
 Preferences prefs;
+
+// 뒤에서 정의하는 것들 (앞쪽 코드에서 먼저 씀)
+ai::Result lastRes;
+bool hasRes = false;
+void runSolve(int num);
+void handleSettings();
+void handleSettingsSave();
+void handleLogin();
+void handleSolve();
+void redirectTo(const char *where);
+String resultText(const ai::Result &r);
+void showIdle();
 
 // LED는 상태가 바뀔 때만 실제로 씀 (Waveshare는 I2C로 켜고 끄기 때문)
 int ledState = -1;
@@ -262,6 +276,14 @@ void handleRootOnline() {
   h += "<br>Wi-Fi: " + esc(WiFi.SSID()) + " / " + WiFi.localIP().toString();
   h += "<br>남은 PSRAM: " + String(ESP.getFreePsram() / 1024) + " KB";
   h += "<br>" + powerInfoHtml() + "</div>";
+  h += "<div class='box'><b>정답 확인</b> — 문제지를 25~30cm 위에서 비추고 번호를 넣어요<br>";
+  h += ai::loggedIn() ? String("") : String("<span class='bad'>먼저 <a href='/settings' style='color:#63b3ed'>설정</a>에서 로그인하세요</span><br>");
+  h += "<input id='qn' type='number' min='1' max='99' placeholder='문제 번호' style='width:45%'> "
+       "<button onclick=\"const o=document.getElementById('sr');o.textContent='풀이 중… (10~60초)';"
+       "fetch('/solve',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'n='+document.getElementById('qn').value})"
+       ".then(r=>r.text()).then(t=>{o.textContent=t}).catch(e=>{o.textContent='연결 오류: '+e.message})\">풀기</button>"
+       "<p id='sr' style='font-size:20px'>" + (hasRes ? esc(resultText(lastRes)) : String("")) + "</p>"
+       "<a href='/settings' style='color:#63b3ed'>설정 (로그인·서버)</a></div>";
   if (camOk) {
     h += "<div class='box'><select id='sz'><option value='vga'>640×480</option><option value='svga'>800×600</option>"
          "<option value='xga'>1024×768</option><option value='sxga'>1280×1024</option><option value='uxga'>1600×1200</option><option value='qxga' selected>2048×1536</option><option value='qsxga'>2592×1944 (최대)</option></select> "
@@ -398,6 +420,11 @@ void startOnline() {
   server.on("/ota/check", HTTP_GET, [] { server.send(200, "text/plain; charset=utf-8", otaCheck(false)); });
   server.on("/ota/run", HTTP_POST, [] { server.send(200, "text/plain; charset=utf-8", otaCheck(true)); });
   server.on("/wifi/reset", HTTP_POST, handleWifiReset);
+  server.on("/settings", HTTP_GET, handleSettings);
+  server.on("/settings", HTTP_POST, handleSettingsSave);
+  server.on("/login", HTTP_POST, handleLogin);
+  server.on("/logout", HTTP_POST, [] { ai::logout(); redirectTo("/settings"); });
+  server.on("/solve", HTTP_POST, handleSolve);
   server.on("/power/off", HTTP_POST, [] {
     server.send(200, "text/plain; charset=utf-8", "전원을 꺼요");
     delay(300);
@@ -466,6 +493,8 @@ void handleSerialLine(String line) {
                   mode == MODE_ONLINE ? WiFi.localIP().toString().c_str() : "-",
                   camOk ? camName.c_str() : "FAIL",
                   mode == MODE_PORTAL ? "PORTAL" : (mode == MODE_ONLINE ? "ONLINE" : "CONNECTING"));
+  } else if (line.startsWith("SOLVE ")) {
+    runSolve(line.substring(6).toInt());
   } else if (line == "POWER") {
     int raw = exio::adcRaw();
     Serial.printf("POWER\t%d\t%.2f\t%d\t%d\n", raw, batteryVolts(raw), chargingState(), pwrKeyLevel());
@@ -488,30 +517,167 @@ void pollSerial() {
 }
 
 // ======================================================================
-// BOOT 버튼 길게 누르기
+// 정답 모드: 버튼으로 문제 번호 입력 → 촬영 → AI 풀이 → 표시
+//  BOOT 짧게 = 지금 자리 숫자 +1 / PWR 짧게 = 다음 자리(두 번째 자리에서 누르면 풀이 시작)
+//  PWR 1초 이상 = 취소 / (대기 중) BOOT 3초 = 인터넷 업데이트, 8초 = Wi-Fi 초기화
 // ======================================================================
-void pollBootButton() {
-  static unsigned long downAt = 0;
-  bool down = digitalRead(PIN_BOOT) == LOW;
-  if (down && downAt == 0) downAt = millis();
-  if (!down && downAt) {
-    unsigned long held = millis() - downAt;
-    downAt = 0;
-    if (held >= 8000) {
-      Serial.println("BTN\tRESETWIFI");
-      clearNets();
-      ESP.restart();
-    } else if (held >= 3000 && mode == MODE_ONLINE) {
+enum Ui { UI_IDLE, UI_INPUT, UI_BUSY, UI_RESULT };
+Ui ui = UI_IDLE;
+int digits[2] = {0, 0};
+int digitPos = 0;
+int pwrIdle = 1;  // PWR 버튼을 누르지 않았을 때의 신호 (부팅 때 측정)
+
+void showIdle() {
+  if (mode == MODE_ONLINE) oled::show("준비 완료", "BOOT: 번호 입력");
+  else if (mode == MODE_PORTAL) oled::show("Wi-Fi 설정 필요", "CHECKER-SETUP");
+}
+void showInput() {
+  String a = String(digits[0]), b = String(digits[1]);
+  String line = "번호: " + (digitPos == 0 ? "[" + a + "]" + b : a + "[" + b + "]");
+  oled::show(line, digitPos == 0 ? "PWR: 다음 자리" : "PWR: 풀기");
+}
+void showResult(const ai::Result &r) {
+  if (r.ok) oled::big(String(r.num) + "번 정답", r.answer);
+  else oled::show(String(r.num) + "번 실패", r.err.substring(0, 30));
+}
+
+void runSolve(int num) {
+  ui = UI_BUSY;
+  oled::show(String(num) + "번 풀이 중", "잠시만요...");
+  led(false);
+  Serial.printf("SOLVE\tSTART\t%d\n", num);
+  lastRes = ai::solve(num);
+  hasRes = true;
+  Serial.printf("SOLVE\t%s\t%d\t%s\t%s\t%lums\n", lastRes.ok ? "OK" : "FAIL", num,
+                (lastRes.ok ? lastRes.answer : lastRes.err).c_str(), lastRes.model.c_str(), lastRes.ms);
+  showResult(lastRes);
+  led(true);
+  ui = UI_RESULT;
+}
+
+struct Btn {
+  bool down = false;
+  unsigned long at = 0;
+  bool longFired = false;
+};
+Btn bBoot, bPwr;
+
+void onBootShort() {
+  if (mode != MODE_ONLINE) return;
+  if (ui == UI_IDLE || ui == UI_RESULT) {
+    ui = UI_INPUT;
+    digits[0] = digits[1] = 0;
+    digitPos = 0;
+  } else if (ui == UI_INPUT) {
+    digits[digitPos] = (digits[digitPos] + 1) % 10;
+  }
+  if (ui == UI_INPUT) showInput();
+}
+void onPwrShort() {
+  if (ui == UI_INPUT) {
+    if (digitPos == 0) { digitPos = 1; showInput(); }
+    else {
+      int n = digits[0] * 10 + digits[1];
+      if (n == 0) { oled::show("번호가 0이에요", "BOOT로 올려요"); return; }
+      runSolve(n);
+    }
+  } else if (ui == UI_RESULT) {
+    showResult(lastRes);  // 다시 보기
+  }
+}
+void onPwrLong() {
+  if (ui == UI_INPUT || ui == UI_RESULT) { ui = UI_IDLE; showIdle(); }
+}
+
+void pollButtons() {
+  unsigned long now = millis();
+  // BOOT
+  bool bd = digitalRead(PIN_BOOT) == LOW;
+  if (bd && !bBoot.down) { bBoot.down = true; bBoot.at = now; }
+  if (!bd && bBoot.down) {
+    bBoot.down = false;
+    unsigned long held = now - bBoot.at;
+    if (held < 30) {}  // 떨림 무시
+    else if (held < 1000) onBootShort();
+    else if (held >= 8000) { Serial.println("BTN\tRESETWIFI"); oled::show("Wi-Fi 초기화", "재시작해요"); clearNets(); ESP.restart(); }
+    else if (held >= 3000 && mode == MODE_ONLINE && ui != UI_INPUT) {
       Serial.println("BTN\tUPDATE");
-      Serial.println("OTA\tRESULT\t" + otaCheck(true));
+      oled::show("업데이트 확인 중", "");
+      String r = otaCheck(true);
+      Serial.println("OTA\tRESULT\t" + r);
+      oled::show("업데이트", r.substring(0, 30));
     }
   }
-  // 누르고 있는 동안 LED로 단계 표시: 3초 지나면 빠른 깜빡임, 8초 지나면 꺼짐
-  if (down && downAt) {
-    unsigned long held = millis() - downAt;
+  if (bBoot.down) {
+    unsigned long held = now - bBoot.at;
     if (held >= 8000) led(false);
-    else if (held >= 3000) led((millis() / 80) % 2);
+    else if (held >= 3000) led((now / 80) % 2);
   }
+#if defined(BOARD_WAVESHARE_S3CAM)
+  // PWR
+  bool pd = digitalRead(PIN_PWR_KEY) != pwrIdle;
+  if (pd && !bPwr.down) { bPwr.down = true; bPwr.at = now; bPwr.longFired = false; }
+  if (pd && bPwr.down && !bPwr.longFired && now - bPwr.at >= 1000) { bPwr.longFired = true; onPwrLong(); }
+  if (!pd && bPwr.down) {
+    bPwr.down = false;
+    unsigned long held = now - bPwr.at;
+    if (!bPwr.longFired && held >= 30) onPwrShort();
+  }
+#endif
+}
+
+// ---------- 웹: 설정·로그인·풀이 ----------
+void handleSettings() {
+  String h = FPSTR(PAGE_HEAD);
+  h += "<h1>설정</h1><div class='box'><b>AI 서버 로그인</b><br>";
+  if (ai::loggedIn()) {
+    h += "<span class='ok'>로그인됨: " + esc(ai::cfg.email) + "</span>"
+         "<form method='POST' action='/logout'><button style='background:#555'>로그아웃</button></form>";
+  } else {
+    h += "<span class='bad'>로그인 안 됨</span><small> — MAGI와 같은 계정. 비밀번호는 기기에 저장하지 않아요.</small>"
+         "<form method='POST' action='/login'><label>이메일</label><input name='e' type='email' autocomplete='username'>"
+         "<label>비밀번호</label><input name='p' type='password' autocomplete='current-password'>"
+         "<button style='margin-top:10px'>로그인</button></form>";
+  }
+  h += "</div><div class='box'><form method='POST' action='/settings'>"
+       "<label>개인 서버 주소</label><input name='gw' value='" + esc(ai::cfg.gw) + "'>"
+       "<label>모델</label><input name='model' value='" + esc(ai::cfg.model) + "'>"
+       "<small>기본값: auto:smart</small><br><button style='margin-top:10px'>저장</button></form></div>"
+       "<p><a href='/' style='color:#63b3ed'>← 처음으로</a></p></body></html>";
+  server.send(200, "text/html; charset=utf-8", h);
+}
+void redirectTo(const char *where) {
+  server.sendHeader("Location", where, true);
+  server.send(303, "text/plain", "");
+}
+void handleSettingsSave() {
+  String gw = server.arg("gw"), md = server.arg("model");
+  gw.trim(); md.trim();
+  while (gw.endsWith("/")) gw.remove(gw.length() - 1);
+  if (gw.startsWith("https://")) ai::cfg.gw = gw;
+  if (md.length()) ai::cfg.model = md;
+  ai::save();
+  redirectTo("/settings");
+}
+void handleLogin() {
+  String err;
+  bool ok = ai::login(server.arg("e"), server.arg("p"), err);
+  String h = FPSTR(PAGE_HEAD);
+  h += ok ? "<h1>로그인 성공</h1><p class='ok'>" + esc(ai::cfg.email) + "</p>"
+          : "<h1>로그인 실패</h1><p class='bad'>" + esc(err) + "</p>";
+  h += "<p><a href='/settings' style='color:#63b3ed'>설정으로 돌아가기</a></p></body></html>";
+  server.send(200, "text/html; charset=utf-8", h);
+}
+String resultText(const ai::Result &r) {
+  if (!r.ok) return String(r.num) + "번 실패: " + r.err;
+  return String(r.num) + "번 정답: " + r.answer + "  (" + String(r.ms / 1000.0, 1) + "초" +
+         (r.model.length() ? ", " + r.model : String("")) + ")";
+}
+void handleSolve() {
+  int n = server.arg("n").toInt();
+  if (n <= 0 || n > 99) { server.send(400, "text/plain; charset=utf-8", "번호는 1~99"); return; }
+  runSolve(n);
+  server.send(lastRes.ok ? 200 : 500, "text/plain; charset=utf-8", resultText(lastRes));
 }
 
 // ======================================================================
@@ -523,16 +689,25 @@ void setup() {
   delay(300);
   Serial.printf("BOOT\t%s\n", FW_VERSION);
 
+#if defined(BOARD_WAVESHARE_S3CAM)
+  delay(200);
+  pwrIdle = digitalRead(PIN_PWR_KEY);  // 부팅 직후 PWR 신호를 '안 누름' 상태로 기억
+#endif
+  oled::begin();
+  oled::show("답 확인기 " FW_VERSION, "시작 중...");
+  ai::load();
   initCamera();
 
   mode = MODE_CONNECTING;
+  oled::show("Wi-Fi 연결 중", "");
   if (connectSaved(40000)) startOnline();
   else startPortal();
+  showIdle();
 }
 
 void loop() {
   pollSerial();
-  pollBootButton();
+  pollButtons();
   if (mode == MODE_PORTAL) {
     dns.processNextRequest();
     led((millis() / 700) % 2);

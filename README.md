@@ -12,3 +12,9 @@
 1. `platformio.ini`의 `FW_VERSION` 올리기 → `pio run -e waveshare`
 2. `firmware.bin` → `docs/ota/firmware-x.y.z.bin`, `docs/ota/latest.json` 버전·주소 수정
 3. 설치 이미지(`docs/firmware/factory.bin`)와 `docs/manifest.json` 버전도 갱신
+
+## 0.3.0 — 정답 모드
+- 설정 페이지(`/settings`)에서 MAGI 계정으로 한 번 로그인 → 기기는 refresh 토큰만 저장 (비밀번호 저장 안 함)
+- 버튼: BOOT 짧게 = 숫자 +1, PWR 짧게 = 다음 자리/풀기, PWR 1초 = 취소
+- 사진(2048×1536)을 개인 서버(pi-gateway → FreeLLMAPI, 모델 auto:smart)로 보내 최종 답만 받아 OLED에 표시
+- OLED(SSD1306 128×32, 0x3C)는 I2C(SDA 8, SCL 7)에 연결돼 있을 때만 사용
