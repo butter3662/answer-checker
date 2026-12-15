@@ -8,21 +8,32 @@
 #include <Arduino.h>
 
 #if defined(BOARD_WAVESHARE_S3CAM)
+#include <Preferences.h>
 namespace batt {
 
 static const float CAPACITY_MAH = 1100.0f;
 static const float RESERVE_MAH = 100.0f;
 static const float LOAD_COMP = 0.03f;   // V — 사용 중 전압 강하 보정
-// 충전 중에는 충전기가 전류를 밀어 넣어서 단자 전압이 실제(휴지) 전압보다 높게 읽힘.
-// 실측: USB를 꽂자 3.79V → 4.09V (약 +0.3V). 그만큼 빼서 실제 잔량을 추정한다.
-static const float CHARGE_RISE = 0.28f; // V
+static const float JUMP_V = 0.12f;      // 이만큼 몇 초 만에 뛰면 충전기 꽂음/뺌으로 봄
 
 // 리튬폴리머 단셀 휴지 전압 → 잔량(%) 대략값
 static const float OCV_V[] = {3.30f, 3.45f, 3.68f, 3.74f, 3.77f, 3.79f, 3.82f, 3.87f, 3.92f, 4.00f, 4.10f, 4.20f};
 static const float OCV_P[] = {0, 5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100};
 
-inline float volts = -1;  // 평균 낸 전압
+inline float volts = -1;   // 흔들림을 줄인 전압 (지수 평균)
+inline float rawV = -1;    // 이번에 읽은 전압 (8번 평균)
 inline unsigned long lastAt = 0;
+
+// 충전 보정값: 충전 중엔 충전기가 전류를 밀어 넣어 전압이 실제(휴지)보다 높게 읽힘.
+// 충전기를 꽂거나 뺄 때 전압이 뛰는 크기를 그때마다 재서 이 값으로 씀 (처음 기본값은 실측 0.28V)
+inline float rise = 0.28f;
+inline bool usbIn = false;     // 충전기 연결 여부 (전압이 뛰는 것으로 판단)
+inline float shownMax = -1;    // 충전 중 표시 %가 내려가지 않게
+inline String event = "";      // 기록용: 방금 일어난 일 (battlog가 가져감)
+
+struct Sample { unsigned long t; float v; };
+inline Sample hist[8];
+inline int histN = 0;
 
 inline float rawSoc(float v) {
   const int n = sizeof(OCV_V) / sizeof(OCV_V[0]);
@@ -32,13 +43,60 @@ inline float rawSoc(float v) {
     if (v < OCV_V[i]) return OCV_P[i - 1] + (OCV_P[i] - OCV_P[i - 1]) * (v - OCV_V[i - 1]) / (OCV_V[i] - OCV_V[i - 1]);
   return 100;
 }
+inline float toShown(float soc) {  // 100mAh 여유분을 0%로
+  float reserve = RESERVE_MAH / CAPACITY_MAH * 100.0f;
+  float p = (soc - reserve) / (100.0f - reserve) * 100.0f;
+  return p < 0 ? 0 : (p > 100 ? 100 : p);
+}
 
-inline bool charging() { return chargingState() == 0; }
+inline void saveRise() {
+  Preferences p;
+  p.begin("batt", false);
+  p.putFloat("rise", rise);
+  p.end();
+}
 
-// ADC를 8번 읽어 평균 → 이전 값과 섞어서(지수 평균) 흔들림을 줄임
+inline void begin() {
+  Preferences p;
+  p.begin("batt", true);
+  rise = p.getFloat("rise", 0.28f);
+  p.end();
+  usbIn = chargingState() == 0;  // 켜질 때 이미 충전 중이면 연결된 것으로 시작
+}
+
+inline bool charging() { return usbIn && chargingState() == 0; }
+inline bool full() { return usbIn && chargingState() == 1; }  // 연결돼 있는데 충전이 끝남
+
+// 몇 초 사이 전압이 크게 뛰었는지 보고 충전기 꽂음/뺌 판단 + 그 크기를 보정값으로
+inline void detect(unsigned long now) {
+  float ref = -1;
+  for (int i = 0; i < histN; i++)
+    if (now - hist[i].t >= 3000 && now - hist[i].t <= 12000) { ref = hist[i].v; break; }  // 가장 오래된 것
+  if (ref < 0) return;
+  float d = rawV - ref;
+  bool ev = false;
+  if (d > JUMP_V && !usbIn) {
+    usbIn = true; ev = true;
+    rise = constrain(d, 0.08f, 0.5f);
+    event = "usb_in(+" + String(d, 2) + "V)";
+  } else if (d < -JUMP_V && usbIn) {
+    usbIn = false; ev = true;
+    rise = constrain(-d, 0.08f, 0.5f);
+    event = "usb_out(-" + String(-d, 2) + "V)";
+  }
+  if (ev) {
+    saveRise();
+    histN = 0;          // 같은 변화를 두 번 잡지 않게
+    volts = rawV;       // 평균값도 바로 새 값으로
+    shownMax = -1;
+  }
+}
+
+// ADC를 8번 읽어 평균 → 지수 평균으로 흔들림을 줄이고, 급변을 확인
 inline void update(bool force = false) {
-  if (!force && lastAt && millis() - lastAt < 2000) return;
-  lastAt = millis();
+  unsigned long now = millis();
+  if (!force && lastAt && now - lastAt < 2000) return;
+  lastAt = now;
   long sum = 0;
   int n = 0;
   for (int i = 0; i < 8; i++) {
@@ -47,26 +105,33 @@ inline void update(bool force = false) {
     delay(2);
   }
   if (!n) return;
-  float v = batteryVolts((int)(sum / n));
-  volts = (volts < 0 || force) ? v : volts * 0.7f + v * 0.3f;
+  rawV = batteryVolts((int)(sum / n));
+  volts = volts < 0 ? rawV : volts * 0.7f + rawV * 0.3f;
+  detect(now);
+  if (histN == 8) { memmove(hist, hist + 1, sizeof(Sample) * 7); histN = 7; }
+  hist[histN++] = {now, rawV};
 }
 
 // 보여 줄 잔량(%): 0~100, 알 수 없으면 -1
 inline int percent() {
   update();
   if (volts < 0) return -1;
-  float soc = charging() ? rawSoc(volts - CHARGE_RISE) : rawSoc(volts + LOAD_COMP);
-  float reserve = RESERVE_MAH / CAPACITY_MAH * 100.0f;
-  float p = (soc - reserve) / (100.0f - reserve) * 100.0f;
-  if (p < 0) p = 0;
-  if (p > 100) p = 100;
-  return (int)(p + 0.5f);
+  if (full()) return 100;
+  if (charging()) {
+    float p = toShown(rawSoc(volts - rise));
+    if (p > 99) p = 99;                       // 충전이 끝나기 전엔 100% 아님
+    if (p > shownMax) shownMax = p;           // 충전 중엔 내려가지 않음
+    return (int)(shownMax + 0.5f);
+  }
+  shownMax = -1;
+  return (int)(toShown(rawSoc(volts + LOAD_COMP)) + 0.5f);
 }
 
-// 짧은 표시용 글자 (OLED 오른쪽 위 등)
+// 짧은 표시용 글자 (OLED 등)
 inline String shortText() {
   int p = percent();
   if (p < 0) return "";
+  if (full()) return "완충";
   if (charging()) return "충전" + String(p) + "%";
   return String(p) + "%";
 }
@@ -79,5 +144,9 @@ inline bool charging() { return false; }
 inline void update(bool = false) {}
 inline int percent() { return -1; }
 inline String shortText() { return ""; }
+inline void begin() {}
+inline bool full() { return false; }
+inline float rise = 0;
+inline String event = "";
 }  // namespace batt
 #endif

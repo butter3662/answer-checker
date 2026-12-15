@@ -68,11 +68,11 @@ inline void poll() {
   batt::update(true);
   float v = batt::volts;
   int ones = chgOnes();
-  const char *ev = nullptr;
-  if (lastOnes >= 0 && ones >= 0 && ((ones == 0) != (lastOnes == 0))) ev = ones == 0 ? "chg_on" : "chg_off";
-  else if (lastV > 0 && v > 0 && fabsf(v - lastV) > 0.12f) ev = v > lastV ? "jump_up" : "jump_down";
-  if (ev || !lastMinute || now - lastMinute >= 60000) {
-    write(v, ones, batt::percent(), ev ? ev : "");
+  String ev = batt::event;  // 충전기 꽂음/뺌 (전압 급변으로 판단, 보정값 포함)
+  batt::event = "";
+  if (lastOnes >= 0 && ones >= 0 && ((ones == 0) != (lastOnes == 0))) ev += String(ev.length() ? " " : "") + (ones == 0 ? "chg_on" : "chg_off");
+  if (ev.length() || !lastMinute || now - lastMinute >= 60000) {
+    write(v, ones, batt::percent(), ev.c_str());
     lastMinute = now;
   }
   lastV = v;

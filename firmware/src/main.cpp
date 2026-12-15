@@ -270,10 +270,11 @@ String powerInfoHtml() {
     if (p < 0) h += "읽기 실패";
     else {
       h += "<b>" + String(p) + "%</b> (" + String(batt::volts, 2) + " V)";
-      if (batt::charging()) h += " <span class='ok'>충전 중</span> <small>— 충전 중엔 전압이 높게 읽혀서 0.28V를 빼고 추정한 값</small>";
+      if (batt::full()) h += " <span class='ok'>완충</span>";
+      else if (batt::charging()) h += " <span class='ok'>충전 중</span> <small>— 전압에서 충전 보정값 " + String(batt::rise, 2) + "V를 빼고 추정</small>";
       else if (p <= 5) h += " <span class='bad'>충전 필요</span>";
     }
-    h += "<br><small><a href='/batlog' style='color:#63b3ed'>배터리 기록 보기</a></small>";
+    h += "<br><small>충전 보정값 " + String(batt::rise, 2) + "V (충전기를 꽂거나 뺄 때마다 새로 잼) · <a href='/batlog' style='color:#63b3ed'>배터리 기록 보기</a></small>";
     h += "<br><small>1100mAh 기준, 100mAh 남으면 0% · 원시값 " + String(exio::adcRaw()) + " · CHG 1이 나온 횟수 " + String(chgOnes()) + "/20</small>";
   }
   return h;
@@ -824,6 +825,7 @@ void setup() {
   oled::begin();
   oled::show("답 확인기 " FW_VERSION, "시작 중...");
   ai::load();
+  batt::begin();
   battlog::begin();
   battlog::mark("boot");
   initCamera();
