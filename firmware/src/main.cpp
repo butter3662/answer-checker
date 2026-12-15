@@ -428,7 +428,7 @@ bool connectSaved(unsigned long timeoutMs) {
   unsigned long t0 = millis();
   while (millis() - t0 < timeoutMs) {
     led((millis() / 150) % 2);
-    if (wifiMulti.run(3000) == WL_CONNECTED) return true;
+    if (wifiMulti.run(15000) == WL_CONNECTED) return true;
   }
   return false;
 }
@@ -512,7 +512,7 @@ void setup() {
   initCamera();
 
   mode = MODE_CONNECTING;
-  if (connectSaved(20000)) startOnline();
+  if (connectSaved(40000)) startOnline();
   else startPortal();
 }
 
@@ -528,7 +528,7 @@ void loop() {
       // 끊기면 재접속 시도, 1분 넘게 안 되면 재시작해서 설정 모드로
       static unsigned long lostAt = 0;
       if (!lostAt) lostAt = millis();
-      wifiMulti.run(2000);
+      if (millis() - lostAt > 5000) wifiMulti.run(15000);
       if (WiFi.status() == WL_CONNECTED) lostAt = 0;
       else if (millis() - lostAt > 60000) ESP.restart();
     }
