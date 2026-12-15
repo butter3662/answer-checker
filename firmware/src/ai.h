@@ -14,7 +14,8 @@ namespace ai {
 
 // 기본값 — 모두 이미 공개된 값(공개 저장소 MAGI에 들어 있는 주소·공개 키). 비밀 값은 기기에만 저장
 static const char *DEF_GW = "https://butter3662.tailaf9929.ts.net";
-static const char *DEF_MODEL = "auto:smart";
+static const char *DEF_MODEL = "gemini:auto";  // 쓸 수 있는 gemini 모델을 성능순으로 차례로 시도
+static const char *GEMINI_AUTO = "gemini:auto";
 static const char *DEF_SB_URL = "https://ictjkqbbcaigdvlysdaw.supabase.co";
 static const char *DEF_SB_KEY = "sb_publishable_C7jZEKJn_nF2Y3Ngq5f80Q_RA5Wrfux";
 
@@ -33,7 +34,16 @@ inline void load() {
   cfg.sbKey = p.getString("sbk", DEF_SB_KEY);
   cfg.refresh = p.getString("rt", "");
   cfg.email = p.getString("em", "");
+  bool migrated = p.getBool("mig2", false);
   p.end();
+  if (!migrated) {  // 0.4.0: 기존 설정(auto:smart, 단일 gemini)을 gemini 자동 순서로 한 번 바꿈
+    cfg.model = GEMINI_AUTO;
+    Preferences w;
+    w.begin("ai", false);
+    w.putString("model", cfg.model);
+    w.putBool("mig2", true);
+    w.end();
+  }
 }
 inline void save() {
   Preferences p;
@@ -257,6 +267,101 @@ inline String cleanAnswer(String a) {
   return a;
 }
 
+// ---------- gemini 모델 성능순 정렬 ----------
+// 순서 기준: 큰 세대(3.x > 2.x) → 등급(pro > flash > flash-lite) → 작은 버전(3.8 > 3.6) → 이름이 짧은 것(정식판 우선)
+// 사진을 못 읽거나 대화용이 아닌 모델(이미지 생성·음성·임베딩·실시간)은 뺀다.
+struct MRank { String id; int major = 0, minor = 0, tier = 0; };
+
+inline bool parseGemini(const String &id, MRank &m) {
+  String s = id;
+  s.toLowerCase();
+  int k = s.indexOf("gemini-");
+  if (k < 0) return false;
+  const char *bad[] = {"image", "tts", "embed", "live", "audio", "robotics", "computer-use", "veo", "imagen"};
+  for (const char *b : bad) if (s.indexOf(b) >= 0) return false;
+  int i = k + 7;
+  if (i >= (int)s.length() || !isdigit(s[i])) return false;
+  m.major = 0;
+  while (i < (int)s.length() && isdigit(s[i])) m.major = m.major * 10 + (s[i++] - '0');
+  m.minor = 0;
+  if (i < (int)s.length() && s[i] == '.') {
+    i++;
+    while (i < (int)s.length() && isdigit(s[i])) m.minor = m.minor * 10 + (s[i++] - '0');
+  }
+  if (s.indexOf("lite") >= 0) m.tier = 1;
+  else if (s.indexOf("pro") >= 0 || s.indexOf("ultra") >= 0) m.tier = 3;
+  else if (s.indexOf("flash") >= 0) m.tier = 2;
+  else m.tier = 2;
+  m.id = id;
+  return true;
+}
+inline bool betterThan(const MRank &a, const MRank &b) {
+  if (a.major != b.major) return a.major > b.major;
+  if (a.tier != b.tier) return a.tier > b.tier;
+  if (a.minor != b.minor) return a.minor > b.minor;
+  return a.id.length() < b.id.length();
+}
+
+inline String geminiOrder;            // 쉼표로 이은 성능순 목록
+inline unsigned long geminiOrderAt = 0;
+
+// 서버에서 지금 쓸 수 있는 모델 목록을 받아 gemini만 성능순으로 정렬 (실패하면 지난번 목록 사용)
+inline String refreshGeminiOrder(String &err) {
+  String l = listModels(err);
+  MRank arr[40];
+  int n = 0;
+  int st = 0;
+  while (st < (int)l.length() && n < 40) {
+    int nl = l.indexOf('\n', st);
+    if (nl < 0) nl = l.length();
+    String id = l.substring(st, nl);
+    id.trim();
+    st = nl + 1;
+    MRank m;
+    if (!id.length() || !parseGemini(id, m)) continue;
+    int j = n++;
+    while (j > 0 && betterThan(m, arr[j - 1])) { arr[j] = arr[j - 1]; j--; }  // 끼워 넣기 정렬
+    arr[j] = m;
+  }
+  String out;
+  for (int i = 0; i < n; i++) { if (i) out += ","; out += arr[i].id; }
+  Preferences p;
+  if (out.length()) {
+    geminiOrder = out;
+    geminiOrderAt = millis();
+    p.begin("ai", false); p.putString("gorder", out); p.end();
+  } else {
+    if (!err.length()) err = "목록에 gemini 모델이 없음";
+    p.begin("ai", true); geminiOrder = p.getString("gorder", ""); p.end();
+  }
+  return geminiOrder;
+}
+
+// 이번 풀이에서 차례로 시도할 모델들
+inline int candidates(String *out, int maxN, String &note) {
+  String src;
+  if (cfg.model == GEMINI_AUTO) {
+    if (!geminiOrder.length() || millis() - geminiOrderAt > 6UL * 3600 * 1000) {
+      String e;
+      refreshGeminiOrder(e);
+      if (e.length()) note = "목록 갱신 실패(" + e + ") — 지난 목록 사용";
+    }
+    src = geminiOrder;
+  } else {
+    src = cfg.model;  // 직접 쓴 모델 (쉼표로 여러 개 가능)
+  }
+  int n = 0, st = 0;
+  while (st < (int)src.length() && n < maxN) {
+    int c = src.indexOf(',', st);
+    if (c < 0) c = src.length();
+    String m = src.substring(st, c);
+    m.trim();
+    if (m.length()) out[n++] = m;
+    st = c + 1;
+  }
+  return n;
+}
+
 inline Result solve(int num) {
   Result r;
   r.num = num;
@@ -264,71 +369,90 @@ inline Result solve(int num) {
   if (WiFi.status() != WL_CONNECTED) { r.err = "Wi-Fi 연결 안 됨"; return r; }
   if (!ensureToken(r.err)) return r;
 
+  String cands[8], note;
+  int nc = candidates(cands, 8, note);
+  if (!nc) { r.err = "쓸 수 있는 gemini 모델이 없어요" + (note.length() ? " — " + note : String("")); return r; }
+
   size_t len = 0;
   uint8_t *img = captureCopy(len, r.err);
   if (!img) return r;
   r.imgBytes = len;
 
-  // 요청 본문: 이미지 자리만 비워 두고 JSON을 만든 뒤, 그 자리를 base64로 채움
-  JsonDocument d;
-  d["model"] = cfg.model;
-  d["max_tokens"] = 8000;
-  JsonArray msgs = d["messages"].to<JsonArray>();
-  JsonObject m = msgs.add<JsonObject>();
-  m["role"] = "user";
-  JsonArray content = m["content"].to<JsonArray>();
-  JsonObject t = content.add<JsonObject>();
-  t["type"] = "text";
-  t["text"] = promptFor(num);
-  JsonObject im = content.add<JsonObject>();
-  im["type"] = "image_url";
-  im["image_url"]["url"] = "@@IMG@@";
-  String full;
-  serializeJson(d, full);
-  int at = full.indexOf("@@IMG@@");
-  String pre = full.substring(0, at) + "data:image/jpeg;base64,";
-  String suf = full.substring(at + 7);
+  String tried;  // 실패한 모델과 이유
+  for (int ci = 0; ci < nc; ci++) {
+    if (ci > 0 && millis() - t0 > 240000) { tried += " / 시간 초과로 중단"; break; }  // 전체 4분까지만
+    const String &model = cands[ci];
+    oled::show(String(num) + "번 풀이 중", model.substring(0, 16));
+    // 요청 본문: 이미지 자리만 비워 두고 JSON을 만든 뒤, 그 자리를 base64로 채움
+    JsonDocument d;
+    d["model"] = model;
+    d["max_tokens"] = 8000;
+    JsonArray msgs = d["messages"].to<JsonArray>();
+    JsonObject m = msgs.add<JsonObject>();
+    m["role"] = "user";
+    JsonArray content = m["content"].to<JsonArray>();
+    JsonObject t = content.add<JsonObject>();
+    t["type"] = "text";
+    t["text"] = promptFor(num);
+    JsonObject im = content.add<JsonObject>();
+    im["type"] = "image_url";
+    im["image_url"]["url"] = "@@IMG@@";
+    String full;
+    serializeJson(d, full);
+    int at = full.indexOf("@@IMG@@");
+    String pre = full.substring(0, at) + "data:image/jpeg;base64,";
+    String suf = full.substring(at + 7);
 
-  for (int attempt = 0; attempt < 2; attempt++) {
-    WiFiClientSecure c;
-    c.setCACert(ROOT_CAS);
-    HTTPClient h;
-    h.setConnectTimeout(15000);
-    h.setTimeout(65000);  // HTTPClient는 uint16_t(최대 65535ms) — 180000은 넘쳐서 약 49초가 됐음
-    if (!h.begin(c, cfg.gw + "/v1/chat/completions")) { r.err = "서버 주소 오류"; break; }
-    h.addHeader("Content-Type", "application/json");
-    h.addHeader("Authorization", "Bearer " + access);
-    const char *keep[] = {"x-served-model"};
-    h.collectHeaders(keep, 1);
-    B64BodyStream body(pre, img, len, suf);
-    Serial.printf("AI\tSEND\t%u bytes\n", (unsigned)body.total());
-    int code = h.sendRequest("POST", &body, body.total());
-    String resp = code > 0 ? h.getString() : "";
-    String served = h.header("x-served-model");
-    h.end();
-    Serial.printf("AI\tHTTP\t%d\t%u bytes\n", code, (unsigned)resp.length());
-    if (code == 401 && attempt == 0) {  // 토큰 만료 → 갱신 후 한 번 더
-      if (!ensureToken(r.err, true)) break;
-      continue;
-    }
-    if (code <= 0) { r.err = "서버 연결 실패: " + HTTPClient::errorToString(code); break; }
-    JsonDocument rd;
-    if (deserializeJson(rd, resp)) { r.err = "응답 해석 실패 (HTTP " + String(code) + ")"; break; }
-    if (code != 200) {
-      const char *e = rd["error"]["message"] | (const char *)nullptr;
-      if (!e) e = rd["error"] | (const char *)nullptr;
-      r.err = String(e ? e : "서버 오류") + " (HTTP " + String(code) + ")";
+    String why;      // 이 모델이 실패한 이유 (비어 있으면 성공)
+    bool done = false;
+    for (int attempt = 0; attempt < 2; attempt++) {
+      WiFiClientSecure c;
+      c.setCACert(ROOT_CAS);
+      HTTPClient h;
+      h.setConnectTimeout(15000);
+      h.setTimeout(65000);  // HTTPClient는 uint16_t(최대 65535ms)
+      if (!h.begin(c, cfg.gw + "/v1/chat/completions")) { why = "서버 주소 오류"; break; }
+      h.addHeader("Content-Type", "application/json");
+      h.addHeader("Authorization", "Bearer " + access);
+      const char *keep[] = {"x-served-model"};
+      h.collectHeaders(keep, 1);
+      B64BodyStream body(pre, img, len, suf);
+      Serial.printf("AI\tSEND\t%s\t%u bytes\n", model.c_str(), (unsigned)body.total());
+      int code = h.sendRequest("POST", &body, body.total());
+      String resp = code > 0 ? h.getString() : "";
+      String served = h.header("x-served-model");
+      h.end();
+      Serial.printf("AI\tHTTP\t%s\t%d\t%u bytes\n", model.c_str(), code, (unsigned)resp.length());
+      if (code == 401 && attempt == 0) {  // 토큰 만료 → 갱신 후 같은 모델로 한 번 더
+        if (!ensureToken(r.err, true)) { why = "로그인 갱신 실패"; break; }
+        continue;
+      }
+      if (code <= 0) { why = HTTPClient::errorToString(code); break; }
+      JsonDocument rd;
+      if (deserializeJson(rd, resp)) { why = "응답 해석 실패 HTTP " + String(code); break; }
+      if (code != 200) {
+        const char *e = rd["error"]["message"] | (const char *)nullptr;
+        if (!e) e = rd["error"] | (const char *)nullptr;
+        why = "HTTP " + String(code) + (e ? String(" ") + String(e).substring(0, 60) : String(""));
+        break;
+      }
+      String ans = rd["choices"][0]["message"]["content"] | "";
+      String a2 = cleanAnswer(ans);
+      if (!a2.length()) { why = "빈 답변"; break; }
+      r.raw = ans.length() > 3000 ? ans.substring(0, 3000) : ans;
+      r.answer = a2;
+      r.model = served.length() ? served : (String(rd["model"] | "").length() ? String(rd["model"] | "") : model);
+      r.ok = true;
+      done = true;
       break;
     }
-    String ans = rd["choices"][0]["message"]["content"] | "";
-    r.raw = ans.length() > 3000 ? ans.substring(0, 3000) : ans;
-    r.answer = cleanAnswer(ans);
-    r.model = served.length() ? served : String(rd["model"] | "");
-    r.ok = r.answer.length() > 0;
-    if (!r.ok) r.err = "빈 답변";
-    break;
+    if (done) break;
+    tried += (tried.length() ? " / " : "") + model + ": " + why;
+    Serial.println("AI\tNEXT\t" + model + "\t" + why);
+    if (why.startsWith("로그인") || why == "서버 주소 오류") break;  // 모델을 바꿔도 소용없는 오류
   }
   free(img);
+  if (!r.ok) r.err = "모든 모델 실패 — " + tried + (note.length() ? " (" + note + ")" : String(""));
   r.ms = millis() - t0;
   return r;
 }

@@ -30,8 +30,8 @@
 
 #include "board.h"
 #include "cam.h"
-#include "ai.h"
 #include "oled.h"
+#include "ai.h"
 
 static const int MAX_NETS = 4;
 static const char *AP_SSID = "CHECKER-SETUP";
@@ -288,7 +288,7 @@ void handleRootOnline() {
        "function solveStart(){const o=document.getElementById('sr');"
        "fetch('/solve',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'n='+document.getElementById('qn').value})"
        ".then(r=>r.text().then(t=>{if(!r.ok){o.textContent=t;return}o.textContent='풀이 중… (10~60초)';const t0=Date.now();"
-       "const poll=()=>{if(Date.now()-t0>150000){o.textContent='결과를 못 받았어요. 새로고침해 보세요.';return}"
+       "const poll=()=>{if(Date.now()-t0>330000){o.textContent='결과를 못 받았어요. 새로고침해 보세요.';return}"
        "fetch('/solve/status').then(r=>r.json()).then(j=>{if(j.seq>sseq){sseq=j.seq;o.textContent=j.text}else setTimeout(poll,2000)})"
        ".catch(()=>setTimeout(poll,2000))};setTimeout(poll,3000)}))"
        ".catch(e=>{o.textContent='연결 오류: '+e.message})}</script>"
@@ -430,6 +430,12 @@ void startOnline() {
   server.on("/solve", HTTP_POST, handleSolve);
   server.on("/solve/status", HTTP_GET, handleSolveStatus);
   server.on("/solve/raw", HTTP_GET, [] { server.send(200, "text/plain; charset=utf-8", hasRes ? lastRes.raw : String("아직 없음")); });
+  server.on("/models/gemini", HTTP_GET, [] {
+    String err, o = ai::refreshGeminiOrder(err);
+    o.replace(",", "\n");
+    if (!o.length()) server.send(500, "text/plain; charset=utf-8", "gemini 목록 실패: " + err);
+    else server.send(200, "text/plain; charset=utf-8", o);
+  });
   server.on("/models", HTTP_GET, [] {
     String err, l = ai::listModels(err);
     if (!l.length()) server.send(500, "text/plain; charset=utf-8", "목록 실패: " + (err.length() ? err : String("비어 있음")));
@@ -653,7 +659,11 @@ void handleSettings() {
   h += "</div><div class='box'><form method='POST' action='/settings'>"
        "<label>개인 서버 주소</label><input name='gw' value='" + esc(ai::cfg.gw) + "'>"
        "<label>모델</label><input id='md' name='model' list='mdl' value='" + esc(ai::cfg.model) + "'><datalist id='mdl'></datalist>"
-       "<small>기본값: auto:smart (서버가 알아서 고름 — 약한 모델이 걸릴 수 있음). 수학·사진에 강한 모델로 고정하면 정확해져요.</small><br>"
+       "<small>기본값: <b>gemini:auto</b> — 쓸 수 있는 gemini 모델을 성능순으로 차례로 시도(한도·오류면 다음 모델). "
+       "직접 고르려면 모델 이름을 쉼표로 여러 개 써도 돼요(앞에서부터 시도).</small><br>"
+       "<button type='button' style='background:#555;margin-top:6px' onclick=\"document.getElementById('md').value='gemini:auto';const o=document.getElementById('ml');o.textContent='불러오는 중…';"
+       "fetch('/models/gemini').then(r=>r.text()).then(t=>{o.innerHTML='';t.trim().split('\\n').forEach((x,i)=>{const b=document.createElement('div');"
+       "b.textContent=(i+1)+'. '+x;b.style.cssText='padding:6px;border-bottom:1px solid #333';o.appendChild(b)})})\">gemini 성능순 보기</button> "
        "<button type='button' style='background:#555;margin-top:6px' onclick=\"const o=document.getElementById('ml');o.textContent='불러오는 중…';"
        "fetch('/models').then(r=>r.text().then(t=>{if(!r.ok){o.textContent=t;return}const a=t.trim().split('\\n').filter(Boolean);"
        "const dl=document.getElementById('mdl');dl.innerHTML='';a.forEach(x=>{const op=document.createElement('option');op.value=x;dl.appendChild(op)});"
