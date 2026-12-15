@@ -94,7 +94,17 @@ inline int chargingState() {  // 1=충전 중 신호, 0=아님, -1=읽기 실패
   return v < 0 ? -1 : ((v >> exio::BIT_CHG) & 1);
 }
 inline int pwrKeyLevel() { return digitalRead(PIN_PWR_KEY); }
-inline void boardPowerOff() { exio::setBit(exio::BIT_BAT_EN, false); }  // USB 연결 중이면 꺼지지 않음
+inline void boardPowerOff() { exio::setBit(exio::BIT_BAT_EN, false); }
+// 카메라 하드웨어 리셋: PWDN(EXIO3)을 잠깐 출력으로 바꿔 HIGH→LOW로 흔든 뒤 원래대로(입력) 돌려놓음.
+// 소프트웨어 재초기화로 안 풀리는 "보라색·프레임 없음" 먹통을, USB를 뽑았다 꽂는 것처럼 풀기 위함.
+// 극성이 반대여도 HIGH·LOW 구간을 모두 거치므로 한 번은 꺼졌다 켜짐.
+inline void boardCameraReset() {
+  exio::write(exio::REG_MODE, 0x7F);
+  exio::setBit(3, true);  delay(300);
+  exio::setBit(3, false); delay(300);
+  exio::write(exio::REG_MODE, 0x77);
+  delay(200);
+}  // USB 연결 중이면 꺼지지 않음
 
 #elif defined(BOARD_XIAO_S3SENSE)
 // ===================== Seeed XIAO ESP32S3 Sense =====================
@@ -114,6 +124,7 @@ inline void boardPowerOff() { exio::setBit(exio::BIT_BAT_EN, false); }  // USB �
 #define CAM_PIN_HREF  47
 #define CAM_PIN_PCLK  13
 static const int PIN_LED = 21;  // LOW = 켜짐
+inline void boardCameraReset() {}
 inline void boardEarlyInit() { pinMode(PIN_LED, OUTPUT); digitalWrite(PIN_LED, HIGH); }
 inline void boardCameraBus(camera_config_t &c) {
   c.pin_sccb_sda = CAM_PIN_SIOD;

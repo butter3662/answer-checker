@@ -59,7 +59,7 @@ inline camera_fb_t *grab(framesize_t fs) {
   Serial.println("CAM\tSTUCK\t" + lastCheck + "\t→ 다시 초기화");
   if (fb) esp_camera_fb_return(fb);
   esp_camera_deinit();
-  delay(300);
+  boardCameraReset();  // 소프트웨어 재초기화만으론 안 풀려서 센서를 하드웨어로 껐다 켬
   initCamera();
   recoveries++;
   delay(500);  // 노출·색 보정이 자리 잡을 시간

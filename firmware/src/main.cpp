@@ -296,7 +296,8 @@ void handleRootOnline() {
          "const b=await r.blob();document.getElementById('im').src=URL.createObjectURL(b);"
          "cs.textContent='받음: '+Math.round(b.size/1024)+'KB, '+(Date.now()-t)+'ms';}"
          "catch(e){cs.textContent='연결 오류: '+e.message+' — 아래 [진단]을 눌러 보세요';}}</script>"
-         "<button style='background:#555' onclick=\"fetch('/diag').then(r=>r.text()).then(t=>{document.getElementById('cs').textContent=t})\">진단</button>";
+         "<button style='background:#555' onclick=\"fetch('/diag').then(r=>r.text()).then(t=>{document.getElementById('cs').textContent=t})\">진단</button> "
+         "<button style='background:#555' onclick=\"fetch('/cam/reset',{method:'POST'}).then(r=>r.text()).then(t=>{document.getElementById('cs').textContent=t})\">카메라 리셋</button>";
   }
   h += "<div class='box'><button onclick=\"fetch('/ota/check').then(r=>r.text()).then(t=>{document.getElementById('o').textContent=t})\">업데이트 확인</button> "
        "<button onclick=\"if(confirm('새 버전이 있으면 설치하고 재시작할까요?')){document.getElementById('o').textContent='설치 중… 1~2분 뒤 새로고침하세요';fetch('/ota/run',{method:'POST'}).then(r=>r.text()).then(t=>{document.getElementById('o').textContent=t})}\">업데이트 설치</button>"
@@ -402,6 +403,13 @@ void startOnline() {
                " / PSRAM " + String(ESP.getPsramSize() / 1024) + "KB(남음 " + String(ESP.getFreePsram() / 1024) + "KB)" +
                " / 마지막 촬영: " + lastCap + " / 색 검사: " + cam::lastCheck + " / 자동 복구 " + String(cam::recoveries) + "회";
     server.send(200, "text/plain; charset=utf-8", t);
+  });
+  server.on("/cam/reset", HTTP_POST, [] {
+    esp_camera_deinit();
+    boardCameraReset();
+    initCamera();
+    cam::recoveries++;
+    server.send(200, "text/plain; charset=utf-8", camOk ? "카메라를 껐다 켰어요. 다시 찍어 보세요." : "카메라 다시 켜기 실패");
   });
   server.on("/ota/check", HTTP_GET, [] { server.send(200, "text/plain; charset=utf-8", otaCheck(false)); });
   server.on("/ota/run", HTTP_POST, [] { server.send(200, "text/plain; charset=utf-8", otaCheck(true)); });
