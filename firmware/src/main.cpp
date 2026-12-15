@@ -117,10 +117,10 @@ void initCamera() {
   c.xclk_freq_hz = 20000000;
   c.pixel_format = PIXFORMAT_JPEG;
   c.frame_size = FRAMESIZE_UXGA;  // 최대 크기로 버퍼를 잡고, 이후 실제 크기는 sensor 설정으로 바꿈
-  c.jpeg_quality = 10;
-  c.fb_count = 2;
+  c.jpeg_quality = 12;
+  c.fb_count = 1;
   c.fb_location = CAMERA_FB_IN_PSRAM;
-  c.grab_mode = CAMERA_GRAB_LATEST;
+  c.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
 
   camErr = esp_camera_init(&c);
   if (camErr != ESP_OK) {
@@ -257,8 +257,14 @@ void handleRootOnline() {
     h += "<div class='box'><select id='sz'><option value='vga'>640×480</option><option value='svga' selected>800×600</option>"
          "<option value='xga'>1024×768</option><option value='sxga'>1280×1024</option><option value='uxga'>1600×1200</option></select> "
          "<button onclick='shot()'>사진 찍기</button><br><small>초점은 약 15~25cm 거리에서 가장 선명해요.</small>"
-         "<img id='im' alt=''></div>"
-         "<script>function shot(){document.getElementById('im').src='/capture?size='+document.getElementById('sz').value+'&t='+Date.now()}</script>";
+         "<p id='cs'></p><img id='im' alt=''></div>"
+         "<script>async function shot(){const cs=document.getElementById('cs');cs.textContent='찍는 중…';const t=Date.now();"
+         "try{const r=await fetch('/capture?size='+document.getElementById('sz').value+'&t='+t);"
+         "if(!r.ok){cs.textContent='오류: '+await r.text();return;}"
+         "const b=await r.blob();document.getElementById('im').src=URL.createObjectURL(b);"
+         "cs.textContent='받음: '+Math.round(b.size/1024)+'KB, '+(Date.now()-t)+'ms';}"
+         "catch(e){cs.textContent='연결 오류: '+e.message+' — 아래 [진단]을 눌러 보세요';}}</script>"
+         "<button style='background:#555' onclick=\"fetch('/diag').then(r=>r.text()).then(t=>{document.getElementById('cs').textContent=t})\">진단</button>";
   }
   h += "<div class='box'><button onclick=\"fetch('/ota/check').then(r=>r.text()).then(t=>{document.getElementById('o').textContent=t})\">업데이트 확인</button> "
        "<button onclick=\"if(confirm('새 버전이 있으면 설치하고 재시작할까요?')){document.getElementById('o').textContent='설치 중… 1~2분 뒤 새로고침하세요';fetch('/ota/run',{method:'POST'}).then(r=>r.text()).then(t=>{document.getElementById('o').textContent=t})}\">업데이트 설치</button>"
@@ -270,26 +276,52 @@ void handleRootOnline() {
   server.send(200, "text/html; charset=utf-8", h);
 }
 
+String lastCap = "아직 없음";
+
+// 직접 HTTP 응답을 써서 보냄 (실패하면 이유를 글자로 돌려줌)
 void handleCapture() {
-  if (!camOk) { server.send(503, "text/plain; charset=utf-8", "카메라 없음"); return; }
+  unsigned long t0 = millis();
+  if (!camOk) { lastCap = "카메라 없음"; server.send(503, "text/plain; charset=utf-8", lastCap); return; }
   sensor_t *s = esp_camera_sensor_get();
   if (server.hasArg("size")) {
     framesize_t fs = parseSize(server.arg("size"));
     if (fs != FRAMESIZE_INVALID && fs != s->status.framesize) {
       s->set_framesize(s, fs);
-      delay(150);
+      delay(200);
     }
   }
-  // 버퍼에 남아 있던 이전 프레임을 한 장 버림
+  // 이전 프레임을 한 장 버림
   camera_fb_t *fb = esp_camera_fb_get();
   if (fb) esp_camera_fb_return(fb);
   fb = esp_camera_fb_get();
-  if (!fb) { server.send(500, "text/plain; charset=utf-8", "촬영 실패"); return; }
-  server.sendHeader("Cache-Control", "no-store");
-  server.setContentLength(fb->len);
-  server.send(200, "image/jpeg", "");
-  server.client().write(fb->buf, fb->len);
+  unsigned long t1 = millis();
+  if (!fb) {
+    lastCap = "촬영 실패: 카메라에서 프레임을 못 받음 (" + String(t1 - t0) + "ms)";
+    Serial.println("CAP\tFAIL\tnofb\t" + String(t1 - t0));
+    server.send(500, "text/plain; charset=utf-8", lastCap);
+    return;
+  }
+  bool jpegOk = fb->len > 2 && fb->buf[0] == 0xFF && fb->buf[1] == 0xD8;
+  Serial.printf("CAP\t%s\t%u bytes\t%ux%u\t%lums\n", jpegOk ? "OK" : "BADJPEG", fb->len, fb->width, fb->height, t1 - t0);
+  if (!jpegOk) {
+    lastCap = "촬영 실패: 사진 데이터가 깨짐 (" + String(fb->len) + " bytes)";
+    esp_camera_fb_return(fb);
+    server.send(500, "text/plain; charset=utf-8", lastCap);
+    return;
+  }
+  WiFiClient c = server.client();
+  c.printf("HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", fb->len);
+  size_t sent = 0;
+  while (sent < fb->len) {
+    size_t n = c.write(fb->buf + sent, min((size_t)4096, fb->len - sent));
+    if (n == 0) break;
+    sent += n;
+  }
+  lastCap = String(sent == fb->len ? "성공" : "전송 끊김") + ": " + String(fb->width) + "x" + String(fb->height) + ", " +
+            String(fb->len / 1024) + "KB, 촬영 " + String(t1 - t0) + "ms, 전송 " + String(millis() - t1) + "ms";
+  Serial.println("CAP\tSENT\t" + String(sent) + "/" + String(fb->len));
   esp_camera_fb_return(fb);
+  c.stop();
 }
 
 // ---------- 설정 모드 페이지 ----------
@@ -342,6 +374,13 @@ void startOnline() {
   if (MDNS.begin(HOSTNAME)) MDNS.addService("http", "tcp", 80);
   server.on("/", HTTP_GET, handleRootOnline);
   server.on("/capture", HTTP_GET, handleCapture);
+  server.on("/diag", HTTP_GET, [] {
+    sensor_t *s = camOk ? esp_camera_sensor_get() : nullptr;
+    String t = "카메라 " + (camOk ? camName : String("없음")) + " / 크기 설정 " + String(s ? (int)s->status.framesize : -1) +
+               " / PSRAM " + String(ESP.getPsramSize() / 1024) + "KB(남음 " + String(ESP.getFreePsram() / 1024) + "KB)" +
+               " / 마지막 촬영: " + lastCap;
+    server.send(200, "text/plain; charset=utf-8", t);
+  });
   server.on("/ota/check", HTTP_GET, [] { server.send(200, "text/plain; charset=utf-8", otaCheck(false)); });
   server.on("/ota/run", HTTP_POST, [] { server.send(200, "text/plain; charset=utf-8", otaCheck(true)); });
   server.on("/wifi/reset", HTTP_POST, handleWifiReset);
