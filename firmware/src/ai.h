@@ -123,13 +123,16 @@ inline String listModels(String &err) {
     JsonDocument filter;
     filter["data"][0]["id"] = true;
     JsonDocument d;
-    DeserializationError e = deserializeJson(d, h.getStream(), DeserializationOption::Filter(filter));
+    // getStream()은 chunked 응답의 조각 길이 줄까지 그대로 줘서 해석이 조용히 실패함 → getString()으로 받음
+    String body = h.getString();
     h.end();
+    DeserializationError e = deserializeJson(d, body, DeserializationOption::Filter(filter));
     if (e) { err = String("목록 해석 실패: ") + e.c_str(); return ""; }
     for (JsonVariant m : d["data"].as<JsonArray>()) {
       const char *id = m["id"] | "";
       if (*id) { out += id; out += "\n"; }
     }
+    if (!out.length()) err = "모델 0개 (응답 " + String(body.length()) + "바이트: " + body.substring(0, 80) + ")";
     return out;
   }
   return out;
@@ -232,7 +235,23 @@ inline String cleanAnswer(String a) {
   }
   a.replace("$", "");
   a.replace("\\boxed{", "");
-  a.replace("}", "");
+  a.replace("\\displaystyle", "");
+  a.replace("\\left", ""); a.replace("\\right", "");
+  a.replace("\\cdot", "·"); a.replace("\\times", "×"); a.replace("\\pi", "π"); a.replace("\\pm", "±");
+  // \frac{a}{b} → a/b,  \sqrt{a} → √a  (중첩은 바깥부터 한 겹씩)
+  for (int guard = 0; guard < 8; guard++) {
+    int f = a.indexOf("\\frac{");
+    if (f < 0) f = a.indexOf("\\dfrac{");
+    if (f < 0) break;
+    int s1 = a.indexOf('{', f), e1 = a.indexOf('}', s1);
+    int s2 = e1 >= 0 ? a.indexOf('{', e1) : -1, e2 = s2 >= 0 ? a.indexOf('}', s2) : -1;
+    if (e1 < 0 || s2 != e1 + 1 || e2 < 0) break;
+    String num = a.substring(s1 + 1, e1), den = a.substring(s2 + 1, e2);
+    a = a.substring(0, f) + num + "/" + den + a.substring(e2 + 1);
+  }
+  a.replace("\\sqrt", "√");
+  a.replace("{", ""); a.replace("}", "");
+  a.replace("\\", "");
   a.trim();
   if (a.length() > 40) a = a.substring(0, 40);
   return a;
