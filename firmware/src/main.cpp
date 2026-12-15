@@ -287,6 +287,10 @@ void handleRootOnline() {
   h += camOk ? "<span class='ok'>정상 (" + camName + ")</span>"
              : "<span class='bad'>인식 실패 (오류 0x" + String(camErr, HEX) + ")</span>";
   h += "<br>Wi-Fi: " + esc(WiFi.SSID()) + " / " + WiFi.localIP().toString();
+  {
+    IPAddress g = WiFi.globalIPv6();
+    if (g != IPAddress(IPv6)) h += "<br><small>IPv6: [" + g.toString() + "]</small>";
+  }
   h += "<br>남은 PSRAM: " + String(ESP.getFreePsram() / 1024) + " KB";
   h += "<br>" + powerInfoHtml() + "</div>";
   h += "<div class='box'><b>정답 확인</b> — 문제지를 25~30cm 위에서 비추고 번호를 넣어요<br>";
@@ -503,6 +507,10 @@ bool connectSaved(unsigned long timeoutMs) {
   int n = netCount();
   if (n == 0) return false;
   WiFi.mode(WIFI_STA);
+  // 아이폰 핫스팟은 아이패드 같은 애플 기기에 IPv4 대신 IPv6로만 이어 주는 경우가 있어서(192.0.0.2),
+  // 기기도 IPv6 주소를 받아 둬야 checker.local 로 찾아올 수 있음
+  WiFi.enableIPv6(true);
+  wifiMulti.enableIPv6(true);
   WiFi.setHostname(HOSTNAME);
   for (int i = 0; i < n; i++) {
     String s, p; loadNet(i, s, p);
