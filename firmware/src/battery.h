@@ -32,6 +32,9 @@ inline float shownMax = -1;    // 충전 중 표시 %가 내려가지 않게
 inline String event = "";      // 기록용: 방금 일어난 일 (battlog가 가져감)
 
 struct Sample { unsigned long t; float v; };
+inline float trend[6];       // 1분마다 전압 (최근 5분)
+inline int trendN = 0;
+inline unsigned long trendAt = 0;
 inline Sample hist[8];
 inline int histN = 0;
 
@@ -61,11 +64,12 @@ inline void begin() {
   p.begin("batt", true);
   rise = p.getFloat("rise", 0.28f);
   p.end();
-  usbIn = chargingState() == 0;  // 켜질 때 이미 충전 중이면 연결된 것으로 시작
+  usbIn = false;  // 켜질 때는 모름 → 전압이 계속 오르면 충전 중으로 바꿈 (trend)
 }
 
-inline bool charging() { return usbIn && chargingState() == 0; }
-inline bool full() { return usbIn && chargingState() == 1; }  // 연결돼 있는데 충전이 끝남
+// CHG 신호는 실측 결과 충전 중에도 1이 나와서 쓰지 않음 (2026-12-15 기록)
+inline bool charging() { return usbIn; }
+inline bool full() { return false; }  // 완충은 판단할 수단이 없음 → 뺀 뒤의 값으로 확인
 
 // 몇 초 사이 전압이 크게 뛰었는지 보고 충전기 꽂음/뺌 판단 + 그 크기를 보정값으로
 inline void detect(unsigned long now) {
@@ -110,6 +114,19 @@ inline void update(bool force = false) {
   detect(now);
   if (histN == 8) { memmove(hist, hist + 1, sizeof(Sample) * 7); histN = 7; }
   hist[histN++] = {now, rawV};
+  // 순간 변화를 놓친 경우(꽂은 채로 켬 등): 5분 동안 계속 오르면 충전 중, 계속 내리면 빠진 것으로
+  if (!trendAt || now - trendAt >= 60000) {
+    trendAt = now;
+    if (trendN == 6) { memmove(trend, trend + 1, sizeof(float) * 5); trendN = 5; }
+    trend[trendN++] = volts;
+    if (trendN == 6) {
+      bool up = true, down = true;
+      for (int i = 1; i < 6; i++) { if (trend[i] < trend[i - 1] - 0.001f) up = false; if (trend[i] > trend[i - 1] + 0.001f) down = false; }
+      float d = trend[5] - trend[0];
+      if (!usbIn && up && d >= 0.012f) { usbIn = true; event = "usb_in(trend +" + String(d, 3) + "V)"; shownMax = -1; trendN = 0; }
+      else if (usbIn && down && d <= -0.015f) { usbIn = false; event = "usb_out(trend " + String(d, 3) + "V)"; shownMax = -1; trendN = 0; }
+    }
+  }
 }
 
 // 보여 줄 잔량(%): 0~100, 알 수 없으면 -1

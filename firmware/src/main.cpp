@@ -271,7 +271,7 @@ String powerInfoHtml() {
     else {
       h += "<b>" + String(p) + "%</b> (" + String(batt::volts, 2) + " V)";
       if (batt::full()) h += " <span class='ok'>완충</span>";
-      else if (batt::charging()) h += " <span class='ok'>충전 중</span> <small>— 전압에서 충전 보정값 " + String(batt::rise, 2) + "V를 빼고 추정</small>";
+      else if (batt::charging()) h += " <span class='ok'>충전 중</span> <small>— 추정값이에요. 정확한 값은 충전기를 뺀 뒤에 보여요</small>";
       else if (p <= 5) h += " <span class='bad'>충전 필요</span>";
     }
     h += "<br><small>충전 보정값 " + String(batt::rise, 2) + "V (충전기를 꽂거나 뺄 때마다 새로 잼) · <a href='/batlog' style='color:#63b3ed'>배터리 기록 보기</a></small>";
