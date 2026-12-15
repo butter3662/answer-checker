@@ -44,7 +44,13 @@ inline void task(void *) {
         if (idx >= steps.size() && looping) idx = 0;
       }
       if (idx < steps.size()) want = steps[idx].on;
-      else { steps.clear(); want = false; }  // 한 번 재생이 끝나면 꺼짐
+      else {  // 한 번 재생이 끝나면 '켜져 있음' 깜빡임(4초마다 40ms)으로 돌아감
+        steps.clear();
+        steps.push_back({true, 40});
+        steps.push_back({false, 3960});
+        looping = true; idx = 1; stepAt = now;
+        want = false;
+      }
     }
     xSemaphoreGive(mux);
     apply(want);
@@ -67,7 +73,10 @@ inline void play(const std::vector<Step> &s, bool loop) {
   forced = false;
   xSemaphoreGive(mux);
 }
-inline void off() { play({}, false); }
+// 켜져서 쉬는 중: 4초마다 아주 짧게 한 번 깜빡 (꺼져 있는지 켜져 있는지 구분용)
+inline void off() { play({{true, 40}, {false, 3960}}, true); }
+// 켜짐 신호: 1초 동안 계속 켜짐
+inline void hello() { play({{true, 1000}, {false, 300}}, false); delay(1300); }
 inline void solid(bool on) {
   xSemaphoreTake(mux, portMAX_DELAY);
   steps.clear();

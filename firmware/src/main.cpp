@@ -1018,7 +1018,7 @@ void cloudPoll() {
 void setup() {
   boardEarlyInit();
   ledui::begin();
-  ledui::off();
+  ledui::hello();
   pinMode(PIN_BOOT, INPUT_PULLUP);
   Serial.begin(115200);
   delay(300);
