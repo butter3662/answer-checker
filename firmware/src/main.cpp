@@ -529,27 +529,87 @@ void startPortal() {
   Serial.printf("PORTAL\t%s\t%s\n", AP_SSID, WiFi.softAPIP().toString().c_str());
 }
 
-bool connectSaved(unsigned long timeoutMs) {
+// 진짜 인터넷이 되는지: Supabase 서버와 TLS 연결(인증서 확인 포함)이 되면 OK.
+// 웹 로그인이 필요한 Wi-Fi(학교 등)는 가짜 응답을 줘서 인증서 확인에서 걸러짐
+bool internetOk() {
+  WiFiClientSecure c;
+  c.setCACert(ROOT_CAS);
+  c.setTimeout(6);
+  String host = ai::cfg.sbUrl;
+  host.replace("https://", "");
+  int sl = host.indexOf('/');
+  if (sl > 0) host = host.substring(0, sl);
+  if (!host.length()) host = "github.com";
+  bool ok = c.connect(host.c_str(), 443, 6000);
+  c.stop();
+  return ok;
+}
+
+String netNote = "";  // 마지막 연결 결과 (예: 'paichai wi-fi: 인터넷 안 됨')
+
+// 저장된 Wi-Fi 중 보이는 것을 (원하는 것 먼저, 그다음 신호 센 순) 차례로 붙어 보고,
+// 인터넷이 되는 곳에 머문다. 인터넷 되는 곳이 없으면 붙기만 되는 곳에라도 머문다(기기 페이지용).
+bool connectBest(unsigned long budgetMs, const String &prefer = "") {
   int n = netCount();
   if (n == 0) return false;
   WiFi.mode(WIFI_STA);
-  // 아이폰 핫스팟은 아이패드 같은 애플 기기에 IPv4 대신 IPv6로만 이어 주는 경우가 있어서(192.0.0.2),
-  // 기기도 IPv6 주소를 받아 둬야 checker.local 로 찾아올 수 있음
-  WiFi.enableIPv6(true);
-  wifiMulti.enableIPv6(true);
+  WiFi.enableIPv6(true);  // 아이폰 핫스팟에서 아이패드가 찾아올 수 있게 (192.0.0.2 문제)
   WiFi.setHostname(HOSTNAME);
-  for (int i = 0; i < n; i++) {
-    String s, p; loadNet(i, s, p);
-    wifiMulti.addAP(s.c_str(), p.c_str());
-  }
   unsigned long t0 = millis();
   ledui::connecting();
-  while (millis() - t0 < timeoutMs) {
-    if (wifiMulti.run(15000) == WL_CONNECTED) { ledui::off(); return true; }
+  String note;
+  String fallbackS, fallbackP;
+  while (millis() - t0 < budgetMs) {
+    int found = WiFi.scanNetworks(false, false);
+    struct Cand { String s, p; int rssi; };
+    Cand c[MAX_NETS];
+    int k = 0;
+    for (int i = 0; i < n; i++) {
+      String s, p;
+      loadNet(i, s, p);
+      int best = -999;
+      for (int j = 0; j < found; j++) if (WiFi.SSID(j) == s && WiFi.RSSI(j) > best) best = WiFi.RSSI(j);
+      if (best > -999) c[k++] = {s, p, s == prefer ? 1000 : best};
+    }
+    WiFi.scanDelete();
+    for (int a = 0; a < k; a++) for (int b = a + 1; b < k; b++) if (c[b].rssi > c[a].rssi) { Cand t = c[a]; c[a] = c[b]; c[b] = t; }
+    if (!k) note = "저장된 Wi-Fi가 안 보여요";
+    for (int i = 0; i < k && millis() - t0 < budgetMs; i++) {
+      WiFi.disconnect();
+      delay(100);
+      WiFi.begin(c[i].s.c_str(), c[i].p.c_str());
+      unsigned long w = millis();
+      while (WiFi.status() != WL_CONNECTED && millis() - w < 12000) delay(100);
+      if (WiFi.status() != WL_CONNECTED) { note += c[i].s + ": 연결 실패 / "; continue; }
+      if (internetOk()) {
+        netNote = note + c[i].s + ": 인터넷 OK";
+        Serial.println("WIFI\tOK\t" + c[i].s);
+        ledui::off();
+        return true;
+      }
+      note += c[i].s + ": 인터넷 안 됨 / ";
+      Serial.println("WIFI\tNOINTERNET\t" + c[i].s);
+      if (!fallbackS.length()) { fallbackS = c[i].s; fallbackP = c[i].p; }
+    }
+    if (fallbackS.length()) break;
+    delay(1000);
   }
+  if (fallbackS.length()) {  // 인터넷은 안 되지만 붙을 수는 있는 곳
+    WiFi.disconnect();
+    delay(100);
+    WiFi.begin(fallbackS.c_str(), fallbackP.c_str());
+    unsigned long w = millis();
+    while (WiFi.status() != WL_CONNECTED && millis() - w < 12000) delay(100);
+    netNote = note + "→ " + fallbackS + "에 붙음(인터넷 없음)";
+    ledui::off();
+    return WiFi.status() == WL_CONNECTED;
+  }
+  netNote = note;
   ledui::off();
   return false;
 }
+
+bool connectSaved(unsigned long timeoutMs) { return connectBest(timeoutMs); }
 
 // ======================================================================
 // 시리얼 명령 (업로드 페이지에서 Wi-Fi를 넣을 때 사용)
@@ -893,7 +953,7 @@ void cloudPoll() {
   if (!cloud::lastBeat || now - cloud::lastBeat > 30000) {
     cloud::lastBeat = now;
     int p = hasBattery() ? batt::percent() : -1;
-    cloud::beat(FW_VERSION, p, batt::volts, batt::charging(), nullptr, netNames());
+    cloud::beat(FW_VERSION, p, batt::volts, batt::charging(), nullptr, netNames(), netNote);
     return;
   }
   if (now - cloud::lastPoll < 3000) return;
@@ -936,6 +996,12 @@ void cloudPoll() {
     cloud::scrubArg();  // 비밀번호는 서버 기록에서 지움
     cloud::finishCmd("저장함: " + s);
     cloud::lastBeat = 0;  // 목록을 바로 다시 올림
+  } else if (cmd == "wifi_use") {
+    String s = arg["ssid"] | "";
+    cloud::finishCmd("전환 시도: " + s + " (인터넷이 안 되면 다른 Wi-Fi로 돌아옴)");
+    connectBest(60000, s);
+    cloud::lastBeat = 0;
+    cloud::lastOkAt = millis();
   } else if (cmd == "wifi_del") {
     String s = arg["ssid"] | "";
     deleteNet(s);
@@ -994,13 +1060,25 @@ void loop() {
     dns.processNextRequest();
     if (portalRebootAt && (long)(millis() - portalRebootAt) > 0) ESP.restart();
   } else if (mode == MODE_ONLINE) {
+    static unsigned long lostAt = 0, lastTry = 0;
     if (WiFi.status() != WL_CONNECTED) {
-      // 끊기면 재접속 시도, 1분 넘게 안 되면 재시작해서 설정 모드로
-      static unsigned long lostAt = 0;
+      // 끊기면 5초 뒤부터 30초마다 저장된 Wi-Fi를 다시 찾음 (인터넷 되는 곳 우선)
       if (!lostAt) lostAt = millis();
-      if (millis() - lostAt > 5000) wifiMulti.run(15000);
-      if (WiFi.status() == WL_CONNECTED) lostAt = 0;
-      else if (millis() - lostAt > 60000) ESP.restart();
+      if (millis() - lostAt > 5000 && (!lastTry || millis() - lastTry > 30000)) {
+        lastTry = millis();
+        connectBest(45000);
+        cloud::lastBeat = 0;
+      }
+    } else {
+      lostAt = 0;
+      // 붙어 있는데 2분 넘게 서버와 통신이 안 되면(인터넷 없는 Wi-Fi) 다른 Wi-Fi 찾기
+      if (ai::loggedIn() && cloud::lastOkAt && millis() - cloud::lastOkAt > 120000 && millis() - lastTry > 120000) {
+        lastTry = millis();
+        Serial.println("WIFI\tNO_SERVER\t" + WiFi.SSID());
+        connectBest(60000);
+        cloud::lastOkAt = millis();
+        cloud::lastBeat = 0;
+      }
     }
   }
   server.handleClient();

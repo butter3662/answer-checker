@@ -19,6 +19,7 @@ inline long pendingCmdId = 0;         // 실행 중인 원격 명령 (끝나면 
 inline String uid;                    // 토큰 안의 사용자 번호 (사진 경로용)
 inline String lastErr;
 inline unsigned long okCount = 0;
+inline unsigned long lastOkAt = 0;   // 마지막으로 서버와 통신에 성공한 때
 
 // TLS 연결을 계속 재사용해서 몇 초마다 확인해도 부담을 줄임
 inline WiFiClientSecure &tls() {
@@ -78,7 +79,7 @@ inline int req(const char *method, const String &path, const uint8_t *body, size
     h.end();
     if (code == 401 && attempt == 0) continue;
     if (code < 200 || code >= 300) lastErr = String(method) + " " + path.substring(0, 30) + " → " + String(code);
-    else okCount++;
+    else { okCount++; lastOkAt = millis(); }
     return code;
   }
   return -102;
@@ -97,7 +98,7 @@ inline void putState(JsonDocument &d) {
   json("POST", "/rest/v1/aicam_state?on_conflict=user_id", s, "resolution=merge-duplicates,return=minimal");
 }
 
-inline void beat(const String &fw, int pct, float volts, bool charging, const char *busy, const String &nets = "") {
+inline void beat(const String &fw, int pct, float volts, bool charging, const char *busy, const String &nets = "", const String &netNote = "") {
   JsonDocument d;
   JsonObject i = d["info"].to<JsonObject>();
   i["fw"] = fw;
@@ -106,6 +107,7 @@ inline void beat(const String &fw, int pct, float volts, bool charging, const ch
   i["rssi"] = WiFi.RSSI();
   i["ip"] = WiFi.localIP().toString();
   if (nets.length()) i["nets"] = nets;
+  if (netNote.length()) i["net_note"] = netNote;
   if (busy) d["busy"] = busy; else d["busy"] = nullptr;
   putState(d);
 }
@@ -161,13 +163,22 @@ inline void finishCmd(const String &note) {
 // 다음 명령 하나 가져오기. 있으면 cmd·arg를 채우고 true
 inline bool fetchCmd(String &cmd, JsonDocument &arg) {
   String out;
-  int code = json("GET", "/rest/v1/aicam_cmds?select=id,cmd,arg&done_at=is.null&order=id.asc&limit=1", "", "", &out);
+  int code = json("GET", "/rest/v1/aicam_cmds?select=id,cmd,arg&done_at=is.null&taken_at=is.null&order=id.desc&limit=1", "", "", &out);
   if (code != 200) return false;
   JsonDocument d;
   if (deserializeJson(d, out) || !d.is<JsonArray>() || !d.size()) return false;
   pendingCmdId = d[0]["id"] | 0L;
   cmd = String(d[0]["cmd"] | "");
   arg.set(d[0]["arg"]);
+  // 그보다 먼저 들어와 아직 안 가져간 명령은 취소 (여러 번 눌러 쌓인 것)
+  {
+    JsonDocument x;
+    x["done_at"] = isoNow();
+    x["result"]["note"] = "취소됨 (새 명령이 들어옴)";
+    String xs;
+    serializeJson(x, xs);
+    json("PATCH", "/rest/v1/aicam_cmds?id=lt." + String(pendingCmdId) + "&done_at=is.null&taken_at=is.null", xs, "return=minimal");
+  }
   JsonDocument t;
   t["taken_at"] = isoNow();
   String s;
