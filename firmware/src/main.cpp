@@ -51,6 +51,9 @@ void handleSettings();
 void handleSettingsSave();
 void handleLogin();
 void handleSolve();
+void handleSolveStatus();
+volatile int pendingSolve = 0;  // 웹에서 접수된 문제 번호 (loop에서 처리)
+uint32_t solveSeq = 0;          // 풀이가 끝날 때마다 1씩 증가
 void redirectTo(const char *where);
 String resultText(const ai::Result &r);
 void showIdle();
@@ -280,9 +283,15 @@ void handleRootOnline() {
   h += "<div class='box'><b>정답 확인</b> — 문제지를 25~30cm 위에서 비추고 번호를 넣어요<br>";
   h += ai::loggedIn() ? String("") : String("<span class='bad'>먼저 <a href='/settings' style='color:#63b3ed'>설정</a>에서 로그인하세요</span><br>");
   h += "<input id='qn' type='number' min='1' max='99' placeholder='문제 번호' style='width:45%'> "
-       "<button onclick=\"const o=document.getElementById('sr');o.textContent='풀이 중… (10~60초)';"
+       "<button onclick='solveStart()'>풀기</button>"
+       "<script>let sseq=" + String(solveSeq) + ";"
+       "function solveStart(){const o=document.getElementById('sr');"
        "fetch('/solve',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'n='+document.getElementById('qn').value})"
-       ".then(r=>r.text()).then(t=>{o.textContent=t}).catch(e=>{o.textContent='연결 오류: '+e.message})\">풀기</button>"
+       ".then(r=>r.text().then(t=>{if(!r.ok){o.textContent=t;return}o.textContent='풀이 중… (10~60초)';const t0=Date.now();"
+       "const poll=()=>{if(Date.now()-t0>150000){o.textContent='결과를 못 받았어요. 새로고침해 보세요.';return}"
+       "fetch('/solve/status').then(r=>r.json()).then(j=>{if(j.seq>sseq){sseq=j.seq;o.textContent=j.text}else setTimeout(poll,2000)})"
+       ".catch(()=>setTimeout(poll,2000))};setTimeout(poll,3000)}))"
+       ".catch(e=>{o.textContent='연결 오류: '+e.message})}</script>"
        "<p id='sr' style='font-size:20px'>" + (hasRes ? esc(resultText(lastRes)) : String("")) + "</p>"
        "<a href='/settings' style='color:#63b3ed'>설정 (로그인·서버)</a></div>";
   if (camOk) {
@@ -419,6 +428,7 @@ void startOnline() {
   server.on("/login", HTTP_POST, handleLogin);
   server.on("/logout", HTTP_POST, [] { ai::logout(); redirectTo("/settings"); });
   server.on("/solve", HTTP_POST, handleSolve);
+  server.on("/solve/status", HTTP_GET, handleSolveStatus);
   server.on("/power/off", HTTP_POST, [] {
     server.send(200, "text/plain; charset=utf-8", "전원을 꺼요");
     delay(300);
@@ -542,6 +552,7 @@ void runSolve(int num) {
   Serial.printf("SOLVE\tSTART\t%d\n", num);
   lastRes = ai::solve(num);
   hasRes = true;
+  solveSeq++;
   Serial.printf("SOLVE\t%s\t%d\t%s\t%s\t%lums\n", lastRes.ok ? "OK" : "FAIL", num,
                 (lastRes.ok ? lastRes.answer : lastRes.err).c_str(), lastRes.model.c_str(), lastRes.ms);
   showResult(lastRes);
@@ -667,11 +678,21 @@ String resultText(const ai::Result &r) {
   return String(r.num) + "번 정답: " + r.answer + "  (" + String(r.ms / 1000.0, 1) + "초" +
          (r.model.length() ? ", " + r.model : String("")) + ")";
 }
+// 풀이는 오래 걸려서(10~60초) 요청을 붙잡고 있으면 휴대폰 브라우저가 연결을 끊음 →
+// 접수만 하고 바로 답한 뒤, loop()에서 풀고, 페이지는 /solve/status 를 2초마다 확인
 void handleSolve() {
   int n = server.arg("n").toInt();
   if (n <= 0 || n > 99) { server.send(400, "text/plain; charset=utf-8", "번호는 1~99"); return; }
-  runSolve(n);
-  server.send(lastRes.ok ? 200 : 500, "text/plain; charset=utf-8", resultText(lastRes));
+  if (pendingSolve || ui == UI_BUSY) { server.send(409, "text/plain; charset=utf-8", "이미 풀이 중이에요"); return; }
+  pendingSolve = n;
+  server.send(202, "text/plain; charset=utf-8", "접수");
+}
+void handleSolveStatus() {
+  bool busy = pendingSolve || ui == UI_BUSY;
+  String t = hasRes ? resultText(lastRes) : String("");
+  t.replace("\\", "\\\\"); t.replace("\"", "\\\""); t.replace("\n", " "); t.replace("\r", " ");
+  server.send(200, "application/json; charset=utf-8",
+              "{\"busy\":" + String(busy ? "true" : "false") + ",\"seq\":" + String(solveSeq) + ",\"text\":\"" + t + "\"}");
 }
 
 // ======================================================================
@@ -717,5 +738,11 @@ void loop() {
     }
   }
   server.handleClient();
+  if (pendingSolve && mode == MODE_ONLINE) {
+    int n = pendingSolve;
+    pendingSolve = 0;
+    ui = UI_BUSY;  // 접수~시작 사이에도 '풀이 중'으로 보이게
+    runSolve(n);
+  }
   delay(2);
 }
