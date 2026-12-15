@@ -233,7 +233,7 @@ inline Result solve(int num) {
     c.setCACert(ROOT_CAS);
     HTTPClient h;
     h.setConnectTimeout(15000);
-    h.setTimeout(180000);
+    h.setTimeout(65000);  // HTTPClient는 uint16_t(최대 65535ms) — 180000은 넘쳐서 약 49초가 됐음
     if (!h.begin(c, cfg.gw + "/v1/chat/completions")) { r.err = "서버 주소 오류"; break; }
     h.addHeader("Content-Type", "application/json");
     h.addHeader("Authorization", "Bearer " + access);
