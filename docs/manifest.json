@@ -1,6 +1,6 @@
 {
   "name": "답 확인 기기",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "new_install_prompt_erase": true,
   "builds": [
     { "chipFamily": "ESP32-S3", "parts": [ { "path": "firmware/factory.bin", "offset": 0 } ] }

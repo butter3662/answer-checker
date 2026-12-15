@@ -116,13 +116,18 @@ void initCamera() {
   boardCameraBus(c);
   c.xclk_freq_hz = 20000000;
   c.pixel_format = PIXFORMAT_JPEG;
-  c.frame_size = FRAMESIZE_UXGA;  // 최대 크기로 버퍼를 잡고, 이후 실제 크기는 sensor 설정으로 바꿈
-  c.jpeg_quality = 12;
+  c.frame_size = FRAMESIZE_QSXGA;  // 최대 크기(2592x1944)로 버퍼를 잡고, 실제 크기는 나중에 바꿈
+  c.jpeg_quality = 8;  // 숫자가 작을수록 화질이 좋음
   c.fb_count = 1;
   c.fb_location = CAMERA_FB_IN_PSRAM;
   c.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
 
   camErr = esp_camera_init(&c);
+  if (camErr != ESP_OK) {
+    esp_camera_deinit();
+    c.frame_size = FRAMESIZE_UXGA;
+    camErr = esp_camera_init(&c);
+  }
   if (camErr != ESP_OK) {
     camOk = false;
     Serial.printf("CAM\tFAIL\t0x%x\n", camErr);
@@ -135,7 +140,9 @@ void initCamera() {
     case OV5640_PID: camName = "OV5640"; break;
     default: camName = "PID 0x" + String(s->id.PID, HEX); break;
   }
-  s->set_framesize(s, FRAMESIZE_SVGA);
+  s->set_framesize(s, FRAMESIZE_UXGA);
+  if (s->set_sharpness) s->set_sharpness(s, 3);  // 글씨 윤곽을 또렷하게
+  if (s->set_denoise) s->set_denoise(s, 1);
   camOk = true;
   Serial.printf("CAM\tOK\t%s\n", camName.c_str());
 }
@@ -147,6 +154,8 @@ framesize_t parseSize(const String &v) {
   if (v == "xga")  return FRAMESIZE_XGA;
   if (v == "sxga") return FRAMESIZE_SXGA;
   if (v == "uxga") return FRAMESIZE_UXGA;
+  if (v == "qxga") return FRAMESIZE_QXGA;
+  if (v == "qsxga") return FRAMESIZE_QSXGA;
   return FRAMESIZE_INVALID;
 }
 
@@ -254,8 +263,8 @@ void handleRootOnline() {
   h += "<br>남은 PSRAM: " + String(ESP.getFreePsram() / 1024) + " KB";
   h += "<br>" + powerInfoHtml() + "</div>";
   if (camOk) {
-    h += "<div class='box'><select id='sz'><option value='vga'>640×480</option><option value='svga' selected>800×600</option>"
-         "<option value='xga'>1024×768</option><option value='sxga'>1280×1024</option><option value='uxga'>1600×1200</option></select> "
+    h += "<div class='box'><select id='sz'><option value='vga'>640×480</option><option value='svga'>800×600</option>"
+         "<option value='xga'>1024×768</option><option value='sxga'>1280×1024</option><option value='uxga' selected>1600×1200</option><option value='qxga'>2048×1536</option><option value='qsxga'>2592×1944 (최대)</option></select> "
          "<button onclick='shot()'>사진 찍기</button><br><small>초점은 약 15~25cm 거리에서 가장 선명해요.</small>"
          "<p id='cs'></p><img id='im' alt=''></div>"
          "<script>async function shot(){const cs=document.getElementById('cs');cs.textContent='찍는 중…';const t=Date.now();"
