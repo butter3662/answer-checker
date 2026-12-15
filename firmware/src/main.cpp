@@ -660,12 +660,13 @@ void runSolve(int num) {
 
 #if defined(BOARD_WAVESHARE_S3CAM)
 volatile uint32_t pwrRelCnt = 0;
+extern volatile bool pwrOffFired;
 volatile unsigned long pwrDownAt = 0, pwrUpAt = 0;
 volatile bool pwrIsDown = false;
 void IRAM_ATTR pwrIsr() {
   bool down = gpio_get_level((gpio_num_t)PIN_PWR_KEY) != pwrIdle;
   unsigned long t = (unsigned long)(esp_timer_get_time() / 1000);
-  if (down && !pwrIsDown) { pwrDownAt = t; pwrIsDown = true; }
+  if (down && !pwrIsDown) { pwrDownAt = t; pwrOffFired = false; pwrIsDown = true; }
   else if (!down && pwrIsDown) { pwrUpAt = t; pwrIsDown = false; pwrRelCnt++; }
 }
 #endif
@@ -719,27 +720,35 @@ void pollEntry(unsigned long now) {
 }
 
 // PWR 3초: 전원 끄기 (배터리 전원 유지 신호 BAT_EN을 끔). USB가 꽂혀 있으면 USB 전원으로 계속 켜져 있음
+// 풀이 중에는 메인 작업이 서버 응답을 기다리느라 멈춰 있어서, 별도 작업(powerTask)이 버튼을 지켜보다 끈다
+volatile bool pwrOffFired = false;   // 이번 누름에서 이미 끄기를 했는지 (누를 때마다 초기화)
+volatile bool pwrStillOnMsg = false; // USB 때문에 안 꺼졌음 → 메인에서 안내 표시
 void powerOffNow() {
   Serial.println("BTN\tPOWEROFF");
-  oled::show("전원 끄는 중", "");
-  battlog::mark("power_off");
   {  // 꺼지기 전 알림: 1.5초 동안 3번 깜빡임
     std::vector<ledui::Step> s;
     ledui::blinks(s, 3, 250, 250);
     ledui::play(s, false);
   }
-  delay(1550);
+  vTaskDelay(pdMS_TO_TICKS(1550));
   ledui::solid(false);
-  oled::off();
   boardPowerOff();
-  delay(1500);
+  vTaskDelay(pdMS_TO_TICKS(1500));
   // 여기까지 왔으면 USB 전원으로 아직 켜져 있는 것
-  oled::show("USB 연결 중엔", "안 꺼져요");
-  delay(2000);
   ledui::off();
-  ui = UI_IDLE;
-  showIdle();
+  pwrStillOnMsg = true;
 }
+#if defined(BOARD_WAVESHARE_S3CAM)
+void powerTask(void *) {
+  for (;;) {
+    if (pwrIsDown && !pwrOffFired && (unsigned long)(millis() - pwrDownAt) >= POWER_OFF_MS) {
+      pwrOffFired = true;
+      powerOffNow();
+    }
+    vTaskDelay(pdMS_TO_TICKS(20));
+  }
+}
+#endif
 
 void pollButtons() {
   unsigned long now = millis();
@@ -762,16 +771,15 @@ void pollButtons() {
   // PWR — 누름/뗌은 인터럽트가 기록한 시각을 씀
   static uint32_t seenRel = 0;
   bool pd = pwrIsDown;
-  if (pd && !bPwr.down) { bPwr.down = true; bPwr.at = pwrDownAt; bPwr.hinted = false; bPwr.offFired = false; }
+  if (pd && !bPwr.down) { bPwr.down = true; bPwr.at = pwrDownAt; bPwr.hinted = false; }
   if (pd && bPwr.down && !bPwr.hinted && now - bPwr.at >= 2000) { bPwr.hinted = true; oled::show("전원 끄기", "계속 누르세요"); }
-  if (pd && bPwr.down && !bPwr.offFired && now - bPwr.at >= POWER_OFF_MS) { bPwr.offFired = true; powerOffNow(); }
+  if (pwrStillOnMsg) { pwrStillOnMsg = false; oled::show("USB 연결 중엔", "안 꺼져요"); }
   while (seenRel != pwrRelCnt) {
     seenRel = pwrRelCnt;
     unsigned long held = pwrUpAt - pwrDownAt;
-    bool fired = bPwr.offFired;
+    bool fired = pwrOffFired;
     bool hinted = bPwr.hinted;
     bPwr.down = false;
-    bPwr.offFired = false;
     lastRel = pwrUpAt;
     if (!fired && held >= 30 && held < POWER_OFF_MS) {
       if (hinted && ui != UI_INPUT) showIdle();
@@ -955,6 +963,7 @@ void setup() {
   pwrIdle = 1;  // 안 눌렀을 때 1 (실측). 부팅 때 누르고 있으면 잘못 기억할 수 있어 고정값 사용
   // 켤 때 누른 PWR을 아직 누르고 있으면 '누름'으로 기록하지 않음 → 그 뗌은 무시됨
   attachInterrupt(digitalPinToInterrupt(PIN_PWR_KEY), pwrIsr, CHANGE);
+  xTaskCreatePinnedToCore(powerTask, "power", 3072, nullptr, 3, nullptr, 1);
 #endif
   oled::begin();
   oled::show("답 확인기 " FW_VERSION, "시작 중...");
