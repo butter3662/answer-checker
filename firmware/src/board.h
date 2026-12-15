@@ -35,14 +35,25 @@ static const uint8_t REG_MODE = 0x02, REG_OUT = 0x03, REG_IN = 0x04, REG_ADC = 0
 static const uint8_t BIT_BAT_EN = 5, BIT_LED = 6, BIT_CHG = 7;
 static uint8_t outVal = 0;
 static bool ok = false;
+// LED 깜빡임 작업과 메인 작업이 동시에 확장칩을 건드리므로 잠금
+inline SemaphoreHandle_t lockH() {
+  static SemaphoreHandle_t m = xSemaphoreCreateRecursiveMutex();
+  return m;
+}
+struct Guard {
+  Guard() { xSemaphoreTakeRecursive(lockH(), portMAX_DELAY); }
+  ~Guard() { xSemaphoreGiveRecursive(lockH()); }
+};
 
 inline bool write(uint8_t reg, uint8_t v) {
+  Guard g;
   Wire.beginTransmission(ADDR);
   Wire.write(reg);
   Wire.write(v);
   return Wire.endTransmission(true) == 0;
 }
 inline bool read(uint8_t reg, uint8_t *buf, uint8_t n) {
+  Guard g;
   Wire.beginTransmission(ADDR);
   Wire.write(reg);
   if (Wire.endTransmission(false) != 0) return false;
@@ -51,6 +62,7 @@ inline bool read(uint8_t reg, uint8_t *buf, uint8_t n) {
   return true;
 }
 inline void setBit(uint8_t bit, bool on) {
+  Guard g;
   if (on) outVal |= (1 << bit); else outVal &= ~(1 << bit);
   write(REG_OUT, outVal);
 }
@@ -99,6 +111,7 @@ inline void boardPowerOff() { exio::setBit(exio::BIT_BAT_EN, false); }
 // 소프트웨어 재초기화로 안 풀리는 "보라색·프레임 없음" 먹통을, USB를 뽑았다 꽂는 것처럼 풀기 위함.
 // 극성이 반대여도 HIGH·LOW 구간을 모두 거치므로 한 번은 꺼졌다 켜짐.
 inline void boardCameraReset() {
+  exio::Guard g;
   exio::write(exio::REG_MODE, 0x7F);
   exio::setBit(3, true);  delay(300);
   exio::setBit(3, false); delay(300);

@@ -362,6 +362,8 @@ inline int candidates(String *out, int maxN, String &note) {
   return n;
 }
 
+inline void (*onCaptured)() = nullptr;  // 촬영이 끝나면 부름 (LED 표시 전환용)
+
 inline Result solve(int num) {
   Result r;
   r.num = num;
@@ -376,6 +378,7 @@ inline Result solve(int num) {
   size_t len = 0;
   uint8_t *img = captureCopy(len, r.err);
   if (!img) return r;
+  if (onCaptured) onCaptured();  // 사진을 다 받음 → 이제 카메라를 내려도 됨
   r.imgBytes = len;
 
   String tried;  // 실패한 모델과 이유

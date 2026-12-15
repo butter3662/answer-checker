@@ -31,6 +31,7 @@
 #include "board.h"
 #include "cam.h"
 #include "battery.h"
+#include "ledui.h"
 #include "oled.h"
 #include "ai.h"
 
@@ -59,13 +60,8 @@ void redirectTo(const char *where);
 String resultText(const ai::Result &r);
 void showIdle();
 
-// LED는 상태가 바뀔 때만 실제로 씀 (Waveshare는 I2C로 켜고 끄기 때문)
-int ledState = -1;
-void led(bool on) {
-  if ((int)on == ledState) return;
-  ledState = on;
-  ledSet(on);
-}
+// LED는 ledui(깜빡임 작업)가 맡음. led()는 고정 켜짐/꺼짐용
+void led(bool on) { ledui::solid(on); }
 
 enum Mode { MODE_CONNECTING, MODE_ONLINE, MODE_PORTAL };
 Mode mode = MODE_CONNECTING;
@@ -238,7 +234,8 @@ String otaCheck(bool apply, String *latestOut = nullptr) {
   t_httpUpdate_return r = httpUpdate.update(fwClient, url);
   // 성공하면 여기 오기 전에 재부팅됨
   if (r == HTTP_UPDATE_FAILED)
-    return "업데이트 실패: " + httpUpdate.getLastErrorString();
+    { ledui::off(); return "업데이트 실패: " + httpUpdate.getLastErrorString(); }
+  ledui::off();
   return "업데이트할 것이 없어요.";
 }
 
@@ -411,7 +408,7 @@ void handleWifiReset() {
 // ======================================================================
 void startOnline() {
   mode = MODE_ONLINE;
-  led(true);
+  ledui::off();
   if (MDNS.begin(HOSTNAME)) MDNS.addService("http", "tcp", 80);
   server.on("/", HTTP_GET, handleRootOnline);
   server.on("/capture", HTTP_GET, handleCapture);
@@ -462,6 +459,7 @@ void startOnline() {
 
 void startPortal() {
   mode = MODE_PORTAL;
+  ledui::portal();
   WiFi.disconnect(true);
   WiFi.mode(WIFI_AP_STA);
   int n = WiFi.scanNetworks();
@@ -492,10 +490,11 @@ bool connectSaved(unsigned long timeoutMs) {
     wifiMulti.addAP(s.c_str(), p.c_str());
   }
   unsigned long t0 = millis();
+  ledui::connecting();
   while (millis() - t0 < timeoutMs) {
-    led((millis() / 150) % 2);
-    if (wifiMulti.run(15000) == WL_CONNECTED) return true;
+    if (wifiMulti.run(15000) == WL_CONNECTED) { ledui::off(); return true; }
   }
+  ledui::off();
   return false;
 }
 
@@ -542,90 +541,121 @@ void pollSerial() {
 }
 
 // ======================================================================
-// 정답 모드: 버튼으로 문제 번호 입력 → 촬영 → AI 풀이 → 표시
-//  BOOT 짧게 = 지금 자리 숫자 +1 / PWR 짧게 = 다음 자리(두 번째 자리에서 누르면 풀이 시작)
-//  PWR 1초 = (번호 입력 중) 취소 / PWR 3초 = 전원 끄기 / (대기 중) BOOT 3초 = 인터넷 업데이트, 8초 = Wi-Fi 초기화
+// 정답 모드 (LED로 알려 줌)
+//  PWR 1번 = 문제 초기화·번호 입력 대기
+//  번호 입력: PWR을 빠르게 N번 = 숫자 N (0.45초 안에 다시 누르면 같은 자리),
+//            0.45초 넘게 쉬면 다음 자리, 0.6초 이상 길게 1번 = 숫자 0, 3초 동안 입력 없으면 촬영
+//  촬영 중(카메라를 내리면 안 됨) = 4Hz 깜빡 → 풀이 중 = 1초 꺼짐/1초 켜짐 → 정답 표시(ledui.h 참고)
+//  BOOT 2~8초 = 정답 다시 보기 / BOOT 8초 이상 = Wi-Fi 초기화 / PWR 3초 = 전원 끄기
 // ======================================================================
 enum Ui { UI_IDLE, UI_INPUT, UI_BUSY, UI_RESULT };
 Ui ui = UI_IDLE;
-int digits[2] = {0, 0};
-int digitPos = 0;
-int pwrIdle = 1;  // PWR 버튼을 누르지 않았을 때의 신호 (부팅 때 측정)
+int pwrIdle = 1;  // PWR 버튼을 누르지 않았을 때의 신호
+
+static const unsigned long CLICK_GAP_MS = 450;   // 이 안에 다시 누르면 같은 자리
+static const unsigned long ZERO_PRESS_MS = 600;  // 이 이상 길게 누르면 숫자 0
+static const unsigned long START_WAIT_MS = 3000; // 입력이 없으면 촬영 시작
+static const unsigned long POWER_OFF_MS = 3000;  // PWR을 이만큼 누르면 전원 끄기
+
+String entry;              // 확정된 자리들 (예: "2", "22")
+int pending = 0;           // 지금 자리에서 누른 횟수
+unsigned long lastRel = 0; // 마지막으로 PWR을 뗀 시각
+unsigned long entryAt = 0; // 번호 입력 대기에 들어간 시각
 
 void showIdle() {
   if (mode == MODE_ONLINE) {
     String b = hasBattery() ? batt::shortText() : String("");
     int p = hasBattery() ? batt::percent() : -1;
     if (p >= 0 && p <= 5 && !batt::charging()) oled::show("배터리 부족 " + b, "충전해 주세요");
-    else oled::show("준비 완료  " + b, "BOOT: 번호 입력");
+    else oled::show("준비 완료  " + b, "PWR: 번호 입력");
   }
   else if (mode == MODE_PORTAL) oled::show("Wi-Fi 설정 필요", "CHECKER-SETUP");
 }
 void showInput() {
-  String a = String(digits[0]), b = String(digits[1]);
-  String line = "번호: " + (digitPos == 0 ? "[" + a + "]" + b : a + "[" + b + "]");
-  oled::show(line, digitPos == 0 ? "PWR: 다음 자리" : "PWR: 풀기");
+  String cur = entry + (pending ? String(min(pending, 9)) : String("_"));
+  oled::show("번호: " + cur, "3초 쉬면 촬영");
 }
 void showResult(const ai::Result &r) {
   if (r.ok) oled::big(String(r.num) + "번 정답", r.answer);
   else oled::show(String(r.num) + "번 실패", r.err.substring(0, 30));
 }
+// 정답을 LED로 표시 (처음부터 다시 재생)
+void playResultLed() {
+  if (!hasRes) return;
+  if (lastRes.ok) ledui::answer(lastRes.answer);
+  else ledui::fail();
+}
 
 void runSolve(int num) {
   ui = UI_BUSY;
-  oled::show(String(num) + "번 풀이 중", "잠시만요...");
-  led(false);
+  oled::show(String(num) + "번 촬영 중", "카메라 그대로");
+  ledui::shooting();
+  ai::onCaptured = [] { ledui::computing(); oled::show("풀이 중", "카메라 내려도 돼요"); };
   Serial.printf("SOLVE\tSTART\t%d\n", num);
   lastRes = ai::solve(num);
+  ai::onCaptured = nullptr;
   hasRes = true;
   solveSeq++;
   Serial.printf("SOLVE\t%s\t%d\t%s\t%s\t%lums\n", lastRes.ok ? "OK" : "FAIL", num,
                 (lastRes.ok ? lastRes.answer : lastRes.err).c_str(), lastRes.model.c_str(), lastRes.ms);
   showResult(lastRes);
-  led(true);
+  playResultLed();
   ui = UI_RESULT;
 }
 
 struct Btn {
   bool down = false;
   unsigned long at = 0;
-  bool longFired = false;
+  bool hinted = false;
   bool offFired = false;
 };
 Btn bBoot, bPwr;
 
-void onBootShort() {
+void enterInput() {
+  ui = UI_INPUT;
+  entry = "";
+  pending = 0;
+  entryAt = lastRel = millis();
+  ledui::off();
+  showInput();
+}
+void finishDigit() {
+  if (pending > 0) { entry += String(min(pending, 9)); pending = 0; }
+}
+
+// PWR을 뗐을 때 (누른 시간 held)
+void onPwrRelease(unsigned long held) {
   if (mode != MODE_ONLINE) return;
-  if (ui == UI_IDLE || ui == UI_RESULT) {
-    ui = UI_INPUT;
-    digits[0] = digits[1] = 0;
-    digitPos = 0;
-  } else if (ui == UI_INPUT) {
-    digits[digitPos] = (digits[digitPos] + 1) % 10;
-  }
-  if (ui == UI_INPUT) showInput();
+  if (ui == UI_IDLE || ui == UI_RESULT) { enterInput(); return; }  // 첫 누름은 대기 진입만
+  if (ui != UI_INPUT) return;
+  if (held >= ZERO_PRESS_MS) { finishDigit(); entry += "0"; }       // 길게 1번 = 0
+  else pending++;                                                    // 짧게 = 지금 자리 +1
+  showInput();
 }
-void onPwrShort() {
-  if (ui == UI_INPUT) {
-    if (digitPos == 0) { digitPos = 1; showInput(); }
-    else {
-      int n = digits[0] * 10 + digits[1];
-      if (n == 0) { oled::show("번호가 0이에요", "BOOT로 올려요"); return; }
-      runSolve(n);
+
+// 입력 시간 처리: 자리 넘김, 3초 후 촬영
+void pollEntry(unsigned long now) {
+  if (ui != UI_INPUT || bPwr.down) return;
+  if (pending > 0 && now - lastRel > CLICK_GAP_MS) { finishDigit(); showInput(); }
+  if (pending == 0 && entry.length() && now - lastRel > START_WAIT_MS) {
+    int n = entry.toInt();
+    if (n < 1 || n > 999) {
+      oled::show("번호 " + entry, "1~999만 돼요");
+      ledui::fail();
+      ui = UI_IDLE;
+      return;
     }
-  } else if (ui == UI_RESULT) {
-    showResult(lastRes);  // 다시 보기
+    runSolve(n);
+    return;
   }
-}
-void onPwrLong() {
-  if (ui == UI_INPUT || ui == UI_RESULT) { ui = UI_IDLE; showIdle(); }
+  if (!entry.length() && pending == 0 && now - entryAt > 60000) { ui = UI_IDLE; showIdle(); }  // 1분 동안 아무것도 안 하면 대기 해제
 }
 
 // PWR 3초: 전원 끄기 (배터리 전원 유지 신호 BAT_EN을 끔). USB가 꽂혀 있으면 USB 전원으로 계속 켜져 있음
 void powerOffNow() {
   Serial.println("BTN\tPOWEROFF");
   oled::show("전원 끄는 중", "");
-  led(false);
+  ledui::solid(false);
   delay(700);
   oled::off();
   boardPowerOff();
@@ -633,33 +663,27 @@ void powerOffNow() {
   // 여기까지 왔으면 USB 전원으로 아직 켜져 있는 것
   oled::show("USB 연결 중엔", "안 꺼져요");
   delay(2000);
+  ledui::off();
   ui = UI_IDLE;
   showIdle();
 }
 
 void pollButtons() {
   unsigned long now = millis();
-  // BOOT
+  // BOOT: 2~8초 = 정답 다시 보기, 8초 이상 = Wi-Fi 초기화 (업데이트는 웹 페이지에서)
   bool bd = digitalRead(PIN_BOOT) == LOW;
-  if (bd && !bBoot.down) { bBoot.down = true; bBoot.at = now; }
+  if (bd && !bBoot.down) { bBoot.down = true; bBoot.at = now; bBoot.hinted = false; }
+  if (bd && bBoot.down && !bBoot.hinted && now - bBoot.at >= 8000) { bBoot.hinted = true; oled::show("손 떼면", "Wi-Fi 초기화"); ledui::solid(false); }
   if (!bd && bBoot.down) {
     bBoot.down = false;
     unsigned long held = now - bBoot.at;
-    if (held < 30) {}  // 떨림 무시
-    else if (held < 1000) onBootShort();
-    else if (held >= 8000) { Serial.println("BTN\tRESETWIFI"); oled::show("Wi-Fi 초기화", "재시작해요"); clearNets(); ESP.restart(); }
-    else if (held >= 3000 && mode == MODE_ONLINE && ui != UI_INPUT) {
-      Serial.println("BTN\tUPDATE");
-      oled::show("업데이트 확인 중", "");
-      String r = otaCheck(true);
-      Serial.println("OTA\tRESULT\t" + r);
-      oled::show("업데이트", r.substring(0, 30));
+    if (held >= 8000) { Serial.println("BTN\tRESETWIFI"); oled::show("Wi-Fi 초기화", "재시작해요"); clearNets(); ESP.restart(); }
+    else if (held >= 2000 && hasRes && (ui == UI_RESULT || ui == UI_IDLE)) {
+      Serial.println("BTN\tREPLAY");
+      ui = UI_RESULT;
+      showResult(lastRes);
+      playResultLed();
     }
-  }
-  if (bBoot.down) {
-    unsigned long held = now - bBoot.at;
-    if (held >= 8000) led(false);
-    else if (held >= 3000) led((now / 80) % 2);
   }
 #if defined(BOARD_WAVESHARE_S3CAM)
   // PWR
@@ -668,20 +692,20 @@ void pollButtons() {
   static bool pwrArmed = false;
   if (!pd) pwrArmed = true;
   if (!pwrArmed) pd = false;
-  if (pd && !bPwr.down) { bPwr.down = true; bPwr.at = now; bPwr.longFired = false; bPwr.offFired = false; }
-  if (pd && bPwr.down && !bPwr.longFired && now - bPwr.at >= 1000) {
-    bPwr.longFired = true;
-    if (ui == UI_INPUT) onPwrLong();               // 번호 입력 중이면 1초 = 취소
-    else oled::show("전원 끄기", "3초간 누르세요");  // 그 밖에는 계속 누르면 꺼짐
-  }
-  if (pd && bPwr.down && !bPwr.offFired && now - bPwr.at >= 3000) { bPwr.offFired = true; powerOffNow(); }
+  if (pd && !bPwr.down) { bPwr.down = true; bPwr.at = now; bPwr.hinted = false; bPwr.offFired = false; }
+  if (pd && bPwr.down && !bPwr.hinted && now - bPwr.at >= 2000) { bPwr.hinted = true; oled::show("전원 끄기", "계속 누르세요"); }
+  if (pd && bPwr.down && !bPwr.offFired && now - bPwr.at >= POWER_OFF_MS) { bPwr.offFired = true; powerOffNow(); }
   if (!pd && bPwr.down) {
     bPwr.down = false;
     unsigned long held = now - bPwr.at;
-    if (!bPwr.longFired && held >= 30) onPwrShort();
-    else if (bPwr.longFired && !bPwr.offFired && ui != UI_INPUT && ui != UI_BUSY) showIdle();  // 끄기 전에 손을 뗌 → 원래 화면
+    lastRel = now;
+    if (!bPwr.offFired && held >= 30) {
+      if (bPwr.hinted && ui != UI_INPUT) showIdle();
+      onPwrRelease(held);
+    }
   }
 #endif
+  pollEntry(now);
 }
 
 // ---------- 웹: 설정·로그인·풀이 ----------
@@ -762,7 +786,8 @@ void handleSolveStatus() {
 // ======================================================================
 void setup() {
   boardEarlyInit();
-  led(false);
+  ledui::begin();
+  ledui::off();
   pinMode(PIN_BOOT, INPUT_PULLUP);
   Serial.begin(115200);
   delay(300);
@@ -789,7 +814,6 @@ void loop() {
   pollButtons();
   if (mode == MODE_PORTAL) {
     dns.processNextRequest();
-    led((millis() / 700) % 2);
     if (portalRebootAt && (long)(millis() - portalRebootAt) > 0) ESP.restart();
   } else if (mode == MODE_ONLINE) {
     if (WiFi.status() != WL_CONNECTED) {
