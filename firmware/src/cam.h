@@ -51,12 +51,13 @@ inline camera_fb_t *grabRaw(framesize_t fs) {
   return fb;
 }
 
-// 먹통이면 카메라를 다시 초기화하고 한 번 더 찍음
+// 먹통(보라색 사진 또는 프레임이 안 나옴)이면 카메라를 다시 초기화하고 한 번 더 찍음
 inline camera_fb_t *grab(framesize_t fs) {
   camera_fb_t *fb = grabRaw(fs);
-  if (!fb || !looksStuck(fb)) return fb;
+  if (fb && !looksStuck(fb)) return fb;
+  if (!fb) lastCheck = "프레임 없음 → 먹통";
   Serial.println("CAM\tSTUCK\t" + lastCheck + "\t→ 다시 초기화");
-  esp_camera_fb_return(fb);
+  if (fb) esp_camera_fb_return(fb);
   esp_camera_deinit();
   delay(300);
   initCamera();
