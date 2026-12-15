@@ -30,6 +30,7 @@
 
 #include "board.h"
 #include "cam.h"
+#include "battery.h"
 #include "oled.h"
 #include "ai.h"
 
@@ -260,13 +261,16 @@ String esc(const String &s) {
 String powerInfoHtml() {
   String h = "보드: " BOARD_NAME;
   if (hasBattery()) {
-    int raw = exio::adcRaw();
-    float v = batteryVolts(raw);
-    h += "<br>배터리: " + (raw < 0 ? String("읽기 실패") : String(v, 2) + " V (원시값 " + String(raw) + ")");
-    h += " <small>추정값 — 보정 전</small>";
-    int chg = chargingState();
-    h += "<br>충전 신호(CHG_DET): " + (chg < 0 ? String("읽기 실패") : String(chg));
-    h += "<br>PWR 버튼 신호: " + String(pwrKeyLevel()) + " <small>(눌렀을 때 바뀌는지 확인용)</small>";
+    batt::update(true);
+    int p = batt::percent();
+    h += "<br>배터리: ";
+    if (p < 0) h += "읽기 실패";
+    else {
+      h += "<b>" + String(p) + "%</b> (" + String(batt::volts, 2) + " V)";
+      if (batt::charging()) h += " <span class='ok'>충전 중</span> <small>— 충전 중엔 %가 실제보다 높게 보여요</small>";
+      else if (p <= 5) h += " <span class='bad'>충전 필요</span>";
+    }
+    h += "<br><small>1100mAh 기준, 100mAh 남으면 0% · 원시값 " + String(exio::adcRaw()) + " · CHG " + String(chargingState()) + "</small>";
   }
   return h;
 }
@@ -544,7 +548,12 @@ int digitPos = 0;
 int pwrIdle = 1;  // PWR 버튼을 누르지 않았을 때의 신호 (부팅 때 측정)
 
 void showIdle() {
-  if (mode == MODE_ONLINE) oled::show("준비 완료", "BOOT: 번호 입력");
+  if (mode == MODE_ONLINE) {
+    String b = hasBattery() ? batt::shortText() : String("");
+    int p = hasBattery() ? batt::percent() : -1;
+    if (p >= 0 && p <= 5 && !batt::charging()) oled::show("배터리 부족 " + b, "충전해 주세요");
+    else oled::show("준비 완료  " + b, "BOOT: 번호 입력");
+  }
   else if (mode == MODE_PORTAL) oled::show("Wi-Fi 설정 필요", "CHECKER-SETUP");
 }
 void showInput() {
@@ -761,6 +770,10 @@ void loop() {
     }
   }
   server.handleClient();
+  {  // 대기 화면의 배터리 % 를 30초마다 갱신
+    static unsigned long lastIdle = 0;
+    if (ui == UI_IDLE && mode == MODE_ONLINE && millis() - lastIdle > 30000) { lastIdle = millis(); showIdle(); }
+  }
   if (pendingSolve && mode == MODE_ONLINE) {
     int n = pendingSolve;
     pendingSolve = 0;
