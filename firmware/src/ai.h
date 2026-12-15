@@ -158,12 +158,7 @@ struct Result {
 inline uint8_t *captureCopy(size_t &len, String &err) {
   sensor_t *s = esp_camera_sensor_get();
   if (!s) { err = "카메라 없음"; return nullptr; }
-  framesize_t old = s->status.framesize;
-  if (old != FRAMESIZE_QXGA) { s->set_framesize(s, FRAMESIZE_QXGA); delay(200); }
-  camera_fb_t *fb = esp_camera_fb_get();
-  if (fb) esp_camera_fb_return(fb);
-  fb = esp_camera_fb_get();
-  for (int i = 0; i < 2 && !fb; i++) { delay(100); fb = esp_camera_fb_get(); }
+  camera_fb_t *fb = cam::grab(FRAMESIZE_QXGA);
   if (!fb) { err = "촬영 실패"; return nullptr; }
   uint8_t *copy = (uint8_t *)ps_malloc(fb->len);
   if (!copy) { esp_camera_fb_return(fb); err = "메모리 부족"; return nullptr; }

@@ -1,0 +1,70 @@
+// 카메라 한 장 찍기 + "보라색 먹통" 자동 복구
+// OV5640이 가끔 색 보정·노출이 멈춘 상태로 빠져서, 글자 없이 보라색으로 뿌연 사진만 나온다.
+// USB를 다시 꽂으면 풀리던 상태라, 그런 사진이 나오면 카메라를 다시 초기화하고 한 번 더 찍는다.
+#pragma once
+#include <Arduino.h>
+#include "esp_camera.h"
+#include "img_converters.h"
+
+void initCamera();  // main.cpp
+
+namespace cam {
+
+inline uint32_t recoveries = 0;  // 자동 복구 횟수 (진단용)
+inline String lastCheck = "";    // 마지막 검사 결과 (진단용)
+
+// 사진을 1/8 크기로 풀어서 색 평균과 밝기 퍼짐을 본다.
+// 보라색 먹통: 빨강·파랑 평균이 초록보다 확연히 높고, 밝기 차이가 거의 없음(글자·경계가 없음).
+inline bool looksStuck(camera_fb_t *fb) {
+  size_t w = fb->width / 8, h = fb->height / 8;
+  if (!w || !h) return false;
+  uint8_t *rgb = (uint8_t *)ps_malloc(w * h * 2);
+  if (!rgb) return false;
+  bool ok = jpg2rgb565(fb->buf, fb->len, rgb, JPG_SCALE_8X);
+  if (!ok) { free(rgb); lastCheck = "해석 실패"; return false; }
+  double sr = 0, sg = 0, sb = 0, sy = 0, syy = 0;
+  size_t n = 0;
+  for (size_t i = 0; i < w * h; i += 4) {  // 4픽셀마다 하나
+    uint16_t c = ((uint16_t)rgb[2 * i] << 8) | rgb[2 * i + 1];
+    double r = ((c >> 11) & 0x1F) * 255.0 / 31, g = ((c >> 5) & 0x3F) * 255.0 / 63, b = (c & 0x1F) * 255.0 / 31;
+    double y = 0.299 * r + 0.587 * g + 0.114 * b;
+    sr += r; sg += g; sb += b; sy += y; syy += y * y; n++;
+  }
+  free(rgb);
+  if (!n) return false;
+  double mr = sr / n, mg = sg / n, mb = sb / n, my = sy / n;
+  double sd = sqrt(max(0.0, syy / n - my * my));
+  bool stuck = mr > mg + 25 && mb > mg + 25 && sd < 22;
+  lastCheck = "R" + String((int)mr) + " G" + String((int)mg) + " B" + String((int)mb) + " 밝기편차 " + String((int)sd) + (stuck ? " → 먹통" : "");
+  return stuck;
+}
+
+// 크기를 맞추고, 이전 프레임을 버린 뒤 한 장 받는다
+inline camera_fb_t *grabRaw(framesize_t fs) {
+  sensor_t *s = esp_camera_sensor_get();
+  if (!s) return nullptr;
+  if (fs != FRAMESIZE_INVALID && fs != s->status.framesize) { s->set_framesize(s, fs); delay(200); }
+  camera_fb_t *fb = esp_camera_fb_get();
+  if (fb) esp_camera_fb_return(fb);
+  fb = esp_camera_fb_get();
+  for (int i = 0; i < 2 && !fb; i++) { delay(100); fb = esp_camera_fb_get(); }
+  return fb;
+}
+
+// 먹통이면 카메라를 다시 초기화하고 한 번 더 찍음
+inline camera_fb_t *grab(framesize_t fs) {
+  camera_fb_t *fb = grabRaw(fs);
+  if (!fb || !looksStuck(fb)) return fb;
+  Serial.println("CAM\tSTUCK\t" + lastCheck + "\t→ 다시 초기화");
+  esp_camera_fb_return(fb);
+  esp_camera_deinit();
+  delay(300);
+  initCamera();
+  recoveries++;
+  delay(500);  // 노출·색 보정이 자리 잡을 시간
+  fb = grabRaw(fs);
+  if (fb) looksStuck(fb);  // 결과만 기록
+  return fb;
+}
+
+}  // namespace cam

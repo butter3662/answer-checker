@@ -29,6 +29,7 @@
 #endif
 
 #include "board.h"
+#include "cam.h"
 #include "ai.h"
 #include "oled.h"
 
@@ -154,7 +155,7 @@ void initCamera() {
     case OV5640_PID: camName = "OV5640"; s->set_vflip(s, 1); break;  // 센서 원본이 거울상으로 나와서 한 번 뒤집음
     default: camName = "PID 0x" + String(s->id.PID, HEX); break;
   }
-  s->set_framesize(s, FRAMESIZE_UXGA);
+  s->set_framesize(s, FRAMESIZE_QXGA);  // 풀이용 크기(2048x1536)를 기본으로 둬서 크기 전환을 줄임
   if (s->set_sharpness) s->set_sharpness(s, 3);  // 글씨 윤곽을 또렷하게
   if (s->set_denoise) s->set_denoise(s, 1);
   camOk = true;
@@ -313,23 +314,8 @@ String lastCap = "아직 없음";
 void handleCapture() {
   unsigned long t0 = millis();
   if (!camOk) { lastCap = "카메라 없음"; server.send(503, "text/plain; charset=utf-8", lastCap); return; }
-  sensor_t *s = esp_camera_sensor_get();
-  if (server.hasArg("size")) {
-    framesize_t fs = parseSize(server.arg("size"));
-    if (fs != FRAMESIZE_INVALID && fs != s->status.framesize) {
-      s->set_framesize(s, fs);
-      delay(200);
-    }
-  }
-  // 이전 프레임을 한 장 버림
-  camera_fb_t *fb = esp_camera_fb_get();
-  if (fb) esp_camera_fb_return(fb);
-  fb = esp_camera_fb_get();
-  for (int i = 0; i < 2 && !fb; i++) {  // 큰 해상도에서 가끔 실패 → 다시 시도
-    Serial.println("CAP\tRETRY");
-    delay(100);
-    fb = esp_camera_fb_get();
-  }
+  framesize_t fs = server.hasArg("size") ? parseSize(server.arg("size")) : FRAMESIZE_INVALID;
+  camera_fb_t *fb = cam::grab(fs);  // 보라색 먹통이면 카메라를 다시 초기화하고 한 번 더 찍음
   unsigned long t1 = millis();
   if (!fb) {
     lastCap = "촬영 실패: 카메라에서 프레임을 못 받음 (" + String(t1 - t0) + "ms)";
@@ -414,7 +400,7 @@ void startOnline() {
     sensor_t *s = camOk ? esp_camera_sensor_get() : nullptr;
     String t = "카메라 " + (camOk ? camName : String("없음")) + " / 크기 설정 " + String(s ? (int)s->status.framesize : -1) +
                " / PSRAM " + String(ESP.getPsramSize() / 1024) + "KB(남음 " + String(ESP.getFreePsram() / 1024) + "KB)" +
-               " / 마지막 촬영: " + lastCap;
+               " / 마지막 촬영: " + lastCap + " / 색 검사: " + cam::lastCheck + " / 자동 복구 " + String(cam::recoveries) + "회";
     server.send(200, "text/plain; charset=utf-8", t);
   });
   server.on("/ota/check", HTTP_GET, [] { server.send(200, "text/plain; charset=utf-8", otaCheck(false)); });
