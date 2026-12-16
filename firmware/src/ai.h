@@ -338,6 +338,7 @@ inline String refreshGeminiOrder(String &err) {
 }
 
 // 이번 풀이에서 차례로 시도할 모델들
+inline String noVision = ",";  // 사진을 못 받는다고 거절한(HTTP 422) 모델 — 다음부턴 건너뜀
 inline int candidates(String *out, int maxN, String &note) {
   String src;
   if (cfg.model == GEMINI_AUTO) {
@@ -356,7 +357,7 @@ inline int candidates(String *out, int maxN, String &note) {
     if (c < 0) c = src.length();
     String m = src.substring(st, c);
     m.trim();
-    if (m.length()) out[n++] = m;
+    if (m.length() && noVision.indexOf("," + m + ",") < 0) out[n++] = m;
     st = c + 1;
   }
   return n;
@@ -463,6 +464,7 @@ inline Result solve(int num) {
       break;
     }
     if (done) break;
+    if (why.startsWith("HTTP 422") && why.indexOf("image") >= 0) noVision += model + ",";
     tried += (tried.length() ? " / " : "") + model + ": " + why;
     Serial.println("AI\tNEXT\t" + model + "\t" + why);
     if (why.startsWith("로그인") || why == "서버 주소 오류") break;  // 모델을 바꿔도 소용없는 오류
