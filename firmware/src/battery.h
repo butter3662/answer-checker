@@ -9,11 +9,15 @@
 
 #if defined(BOARD_WAVESHARE_S3CAM)
 #include <Preferences.h>
+#include <WiFi.h>
 namespace batt {
 
 static const float CAPACITY_MAH = 1100.0f;
 static const float RESERVE_MAH = 100.0f;
-static const float LOAD_COMP = 0.03f;   // V — 사용 중 전압 강하 보정
+// 사용 중 전압 강하 보정: 실측(배터리 기록)으로 켤 때(Wi-Fi 켜기 전) 3.90V → 1분 뒤 3.78V,
+// 즉 Wi-Fi가 켜져 있으면 약 0.11V 낮게 읽힘. Wi-Fi가 꺼져 있을 땐 작게 둠
+inline float loadComp() { return WiFi.status() == WL_CONNECTED ? 0.11f : 0.03f; }
+#define LOAD_COMP (loadComp())
 static const float JUMP_V = 0.12f;      // 이만큼 몇 초 만에 뛰면 충전기 꽂음/뺌으로 봄
 
 // 리튬폴리머 단셀 휴지 전압 → 잔량(%) 대략값
@@ -32,7 +36,7 @@ inline float shownMax = -1;    // 충전 중 표시 %가 내려가지 않게
 inline String event = "";      // 기록용: 방금 일어난 일 (battlog가 가져감)
 // 충전 중 잔량은 전압 대신 '꽂을 때 잔량 + 충전 전류 × 시간'으로 셈 (충전 중 전압은 실제와 차이가 커서)
 // 충전 전류(기기 소비를 뺀 순수 충전량)는 뺄 때마다 실제 잔량과 비교해 스스로 맞춤
-inline float chgMa = 350.0f;          // 순 충전 전류 (mA), NVS에 저장
+inline float chgMa = 300.0f;          // 순 충전 전류 (mA), NVS에 저장
 inline float socIn = -1;              // 꽂을 때 잔량(원래 %, 0~100)
 inline unsigned long inAt = 0;        // 꽂은 때
 inline unsigned long outAt = 0;       // 뺀 때 (잠시 뒤 안정된 전압으로 충전 전류를 맞춤)
@@ -80,7 +84,7 @@ inline void begin() {
   Preferences p;
   p.begin("batt", true);
   rise = p.getFloat("rise", 0.28f);
-  chgMa = p.getFloat("chgMa", 350.0f);
+  chgMa = p.getFloat("chgMa", 300.0f);
   p.end();
   usbIn = false;  // 켜질 때는 모름 → 전압이 계속 오르면 충전 중으로 바꿈 (trend)
 }
@@ -155,7 +159,7 @@ inline void update(bool force = false) {
       bool up = true, down = true;
       for (int i = 1; i < 6; i++) { if (trend[i] < trend[i - 1] - 0.001f) up = false; if (trend[i] > trend[i - 1] + 0.001f) down = false; }
       float d = trend[5] - trend[0];
-      if (!usbIn && up && d >= 0.012f) { usbIn = true; startCharge(rawSoc(volts - rise)); event = "usb_in(trend +" + String(d, 3) + "V)"; shownMax = -1; trendN = 0; }
+      if (!usbIn && up && d >= 0.012f) { usbIn = true; startCharge(rawSoc(volts - rise + LOAD_COMP)); event = "usb_in(trend +" + String(d, 3) + "V)"; shownMax = -1; trendN = 0; }
       else if (usbIn && down && d <= -0.015f) { usbIn = false; endCharge(); event = "usb_out(trend " + String(d, 3) + "V)"; shownMax = -1; trendN = 0; }
     }
   }
@@ -167,7 +171,8 @@ inline int percent() {
   if (volts < 0) return -1;
   if (full()) return 100;
   if (charging()) {
-    float s = rawSoc(volts - rise);  // 꽂은 때를 모르면 전압으로 대충
+    // 꽂은 때를 모르면 전압으로 대충: 꽂을 때 뛰는 크기(rise)는 '사용 중 강하 + 충전 상승'이라 강하분은 되돌림
+    float s = rawSoc(volts - rise + LOAD_COMP);
     if (socIn >= 0 && inAt) s = socIn + chgMa * ((millis() - inAt) / 3600000.0f) / CAPACITY_MAH * 100.0f;
     float p = toShown(s);
     if (p > 99) p = 99;                       // 충전이 끝나기 전엔 100% 아님
