@@ -184,7 +184,8 @@ inline bool uploadPhoto() {
   if (!ai::lastImg || !ai::lastImgLen || !uid.length()) return false;
   unsigned long t0 = millis();
   size_t pl = 0;
-  uint8_t *pv = makePreview(pl);
+  // 줄이기(다시 압축)는 색이 깨지고 아래 절반이 회색으로 나와서 끔 — 연결 재사용 뒤로는 원본도 몇 초면 올라감
+  uint8_t *pv = nullptr;
   unsigned long t1 = millis();
   const uint8_t *buf = pv ? pv : ai::lastImg;
   size_t len = pv ? pl : ai::lastImgLen;
