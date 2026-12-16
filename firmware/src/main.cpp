@@ -704,7 +704,20 @@ void runSolve(int num) {
   if (ai::loggedIn()) cloud::setBusy("solving");  // 원격 페이지에 '풀이 중' 표시
   oled::show(String(num) + "번 촬영 중", "카메라 그대로");
   ledui::shooting();
-  ai::onCaptured = [] { ledui::computing(); oled::show("풀이 중", "카메라 내려도 돼요"); };
+  cloud::photoUploaded = false;
+  ai::onCaptured = [] {
+    ledui::computing();
+    oled::show("풀이 중", "카메라 내려도 돼요");
+    // 풀이 전에 미리보기 사진부터 올려서 원격 페이지에 바로 보이게
+    if (ai::loggedIn() && cloud::uploadPhoto()) {
+      cloud::photoUploaded = true;
+      JsonDocument d;
+      d["info"]["photo_at"] = cloud::isoNow();
+      d["info"]["fw"] = FW_VERSION;
+      d["busy"] = "solving";
+      cloud::putState(d);
+    }
+  };
   Serial.printf("SOLVE\tSTART\t%d\n", num);
   lastRes = ai::solve(num);
   ai::onCaptured = nullptr;
@@ -986,7 +999,7 @@ void cloudPoll() {
     d["info"]["photo_at"] = cloud::isoNow();
     d["info"]["fw"] = FW_VERSION;
     if (up) cloud::putState(d);
-    cloud::finishCmd(up ? "사진 올림" : "사진 올리기 실패");
+    cloud::finishCmd(up ? "사진 올림 (" + cloud::lastPhotoNote + ")" : "사진 올리기 실패");
   } else if (cmd == "wifi_add") {
     String s = arg["ssid"] | "", p = arg["pass"] | "";
     s.trim();

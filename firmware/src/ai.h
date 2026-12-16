@@ -380,6 +380,10 @@ inline Result solve(int num) {
   size_t len = 0;
   uint8_t *img = captureCopy(len, r.err);
   if (!img) return r;
+  // 원격 페이지용으로 바로 보관 (풀이를 기다리지 않고 미리보기를 먼저 올림)
+  if (lastImg) free(lastImg);
+  lastImg = img;
+  lastImgLen = len;
   if (onCaptured) onCaptured();  // 사진을 다 받음 → 이제 카메라를 내려도 됨
   r.imgBytes = len;
 
@@ -463,10 +467,6 @@ inline Result solve(int num) {
     Serial.println("AI\tNEXT\t" + model + "\t" + why);
     if (why.startsWith("로그인") || why == "서버 주소 오류") break;  // 모델을 바꿔도 소용없는 오류
   }
-  // 마지막 사진은 원격 페이지에 올리려고 보관 (이전 것은 버림)
-  if (lastImg) free(lastImg);
-  lastImg = img;
-  lastImgLen = len;
   if (!r.ok) r.err = "모든 모델 실패 — " + tried + (note.length() ? " (" + note + ")" : String(""));
   r.ms = millis() - t0;
   return r;

@@ -3,6 +3,7 @@
 //  - 상태(배터리·Wi-Fi·펌웨어)는 30초마다, 풀이 결과와 사진은 끝날 때마다 aicam_state / 저장소에 올린다
 //  - 인증은 기기가 이미 가진 MAGI 계정 토큰을 그대로 쓴다 (표 접근은 행 단위 보안으로 본인 것만)
 #pragma once
+#include "img_converters.h"
 #include <Arduino.h>
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
@@ -128,15 +129,57 @@ inline bool uploadLog(const String &name, const String &body) {
   return json("POST", "/rest/v1/aicam_logs", s, "return=minimal") / 100 == 2;
 }
 
-inline bool uploadPhoto() {
-  if (!ai::lastImg || !ai::lastImgLen || !uid.length()) return false;
-  int code = req("POST", "/storage/v1/object/aicam/" + uid + "/last.jpg", ai::lastImg, ai::lastImgLen,
-                 "image/jpeg", "x-upsert:true", nullptr);
-  return code >= 200 && code < 300;
+// 원격 페이지용 미리보기: 원본(2048x1536, 수백 KB)을 절반 크기(1024x768)로 줄여 다시 압축 → 약 1/5 크기
+// 원본은 AI 풀이에만 씀. 줄이기에 실패하면 원본을 그대로 올림
+inline uint8_t *makePreview(size_t &outLen) {
+  outLen = 0;
+  int w = 0, h = 0;
+  // JPEG 머리에서 크기 읽기 (SOF0/SOF2)
+  const uint8_t *p = ai::lastImg;
+  size_t n = ai::lastImgLen;
+  for (size_t i = 2; i + 9 < n;) {
+    if (p[i] != 0xFF) { i++; continue; }
+    uint8_t m = p[i + 1];
+    if (m == 0xC0 || m == 0xC2) { h = (p[i + 5] << 8) | p[i + 6]; w = (p[i + 7] << 8) | p[i + 8]; break; }
+    i += 2 + ((p[i + 2] << 8) | p[i + 3]);
+  }
+  if (w < 1200 || h < 600) return nullptr;  // 이미 작으면 그대로
+  int pw = w / 2, ph = h / 2;
+  uint8_t *rgb = (uint8_t *)ps_malloc((size_t)pw * ph * 2);
+  if (!rgb) return nullptr;
+  uint8_t *jpg = nullptr;
+  if (jpg2rgb565(ai::lastImg, ai::lastImgLen, rgb, JPG_SCALE_2X) &&
+      fmt2jpg(rgb, (size_t)pw * ph * 2, pw, ph, PIXFORMAT_RGB565, 70, &jpg, &outLen)) {
+    free(rgb);
+    return jpg;
+  }
+  free(rgb);
+  if (jpg) free(jpg);
+  outLen = 0;
+  return nullptr;
 }
 
+inline String lastPhotoNote = "";
+inline bool uploadPhoto() {
+  if (!ai::lastImg || !ai::lastImgLen || !uid.length()) return false;
+  unsigned long t0 = millis();
+  size_t pl = 0;
+  uint8_t *pv = makePreview(pl);
+  unsigned long t1 = millis();
+  const uint8_t *buf = pv ? pv : ai::lastImg;
+  size_t len = pv ? pl : ai::lastImgLen;
+  int code = req("POST", "/storage/v1/object/aicam/" + uid + "/last.jpg", buf, len,
+                 "image/jpeg", "x-upsert:true", nullptr);
+  if (pv) free(pv);
+  lastPhotoNote = String(len / 1024) + "KB, 줄이기 " + String((t1 - t0) / 100 / 10.0, 1) + "초 + 올리기 " + String((millis() - t1) / 100 / 10.0, 1) + "초";
+  Serial.println("PHOTO\t" + lastPhotoNote);
+  return code >= 200 && code < 300;
+}
+inline bool photoUploaded = false;  // 이번 풀이 사진을 이미 올렸는지
+
 inline void publishResult(const ai::Result &r) {
-  bool photo = uploadPhoto();
+  bool photo = photoUploaded || uploadPhoto();
+  photoUploaded = false;
   JsonDocument d;
   JsonObject o = d["result"].to<JsonObject>();
   o["num"] = r.num;
