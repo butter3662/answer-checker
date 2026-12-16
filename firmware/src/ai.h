@@ -469,6 +469,8 @@ inline Result solve(int num) {
     tried += (tried.length() ? " / " : "") + model + ": " + why;
     Serial.println("AI\tNEXT\t" + model + "\t" + why);
     if (why.startsWith("로그인") || why == "서버 주소 오류") break;  // 모델을 바꿔도 소용없는 오류
+    // 게이트웨이가 '사진 되는 모델이 전부 한도 초과'라고 하면 다른 모델로 넘어가도 같은 결과 → 한도만 더 깎이니 바로 멈춤
+    if (why.startsWith("HTTP 429") && why.indexOf("All vision") >= 0) { tried += " / 전부 한도 초과라 중단"; break; }
   }
   if (!r.ok) r.err = "모든 모델 실패 — " + tried + (note.length() ? " (" + note + ")" : String(""));
   r.ms = millis() - t0;
