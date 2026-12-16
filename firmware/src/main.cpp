@@ -1007,6 +1007,19 @@ void cloudPoll() {
     deleteNet(s);
     cloud::finishCmd("지움: " + s);
     cloud::lastBeat = 0;
+  } else if (cmd == "batlog") {
+    String all;
+    const char *paths[] = {"/batt_old.csv", "/batt.csv"};
+    for (auto p : paths) {
+      File f = LittleFS.open(p, "r");
+      if (!f) continue;
+      if (f.size() > 40000) f.seek(f.size() - 40000);
+      all += f.readString();
+      f.close();
+    }
+    if (all.length() > 60000) all = all.substring(all.length() - 60000);
+    all += "\n# rise=" + String(batt::rise, 3) + " chgMa=" + String(batt::chgMa, 0) + " fw=" FW_VERSION;
+    cloud::finishCmd(cloud::uploadLog("batt", all) ? "배터리 기록 올림 (" + String(all.length()) + "자)" : "올리기 실패");
   } else if (cmd == "update") {
     cloud::finishCmd("업데이트 시작");
     otaCheck(true);

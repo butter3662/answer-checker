@@ -118,6 +118,16 @@ inline void setBusy(const char *busy) {
   putState(d);
 }
 
+// 글자 기록(배터리 로그 등)을 aicam_logs 표에 올림
+inline bool uploadLog(const String &name, const String &body) {
+  JsonDocument d;
+  d["name"] = name;
+  d["body"] = body;
+  String s;
+  serializeJson(d, s);
+  return json("POST", "/rest/v1/aicam_logs", s, "return=minimal") / 100 == 2;
+}
+
 inline bool uploadPhoto() {
   if (!ai::lastImg || !ai::lastImgLen || !uid.length()) return false;
   int code = req("POST", "/storage/v1/object/aicam/" + uid + "/last.jpg", ai::lastImg, ai::lastImgLen,

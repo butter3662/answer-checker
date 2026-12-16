@@ -30,6 +30,13 @@ inline float rise = 0.28f;
 inline bool usbIn = false;     // 충전기 연결 여부 (전압이 뛰는 것으로 판단)
 inline float shownMax = -1;    // 충전 중 표시 %가 내려가지 않게
 inline String event = "";      // 기록용: 방금 일어난 일 (battlog가 가져감)
+// 충전 중 잔량은 전압 대신 '꽂을 때 잔량 + 충전 전류 × 시간'으로 셈 (충전 중 전압은 실제와 차이가 커서)
+// 충전 전류(기기 소비를 뺀 순수 충전량)는 뺄 때마다 실제 잔량과 비교해 스스로 맞춤
+inline float chgMa = 350.0f;          // 순 충전 전류 (mA), NVS에 저장
+inline float socIn = -1;              // 꽂을 때 잔량(원래 %, 0~100)
+inline unsigned long inAt = 0;        // 꽂은 때
+inline unsigned long outAt = 0;       // 뺀 때 (잠시 뒤 안정된 전압으로 충전 전류를 맞춤)
+inline float learnSocIn = -1, learnHours = 0;
 
 struct Sample { unsigned long t; float v; };
 inline float trend[6];       // 1분마다 전압 (최근 5분)
@@ -56,13 +63,24 @@ inline void saveRise() {
   Preferences p;
   p.begin("batt", false);
   p.putFloat("rise", rise);
+  p.putFloat("chgMa", chgMa);
   p.end();
+}
+inline float socNow(float v) { return rawSoc(v); }
+inline void startCharge(float socBefore) {
+  socIn = socBefore;
+  inAt = millis();
+}
+inline void endCharge() {
+  if (socIn >= 0 && inAt) { learnSocIn = socIn; learnHours = (millis() - inAt) / 3600000.0f; outAt = millis(); }
+  socIn = -1; inAt = 0;
 }
 
 inline void begin() {
   Preferences p;
   p.begin("batt", true);
   rise = p.getFloat("rise", 0.28f);
+  chgMa = p.getFloat("chgMa", 350.0f);
   p.end();
   usbIn = false;  // 켜질 때는 모름 → 전압이 계속 오르면 충전 중으로 바꿈 (trend)
 }
@@ -82,10 +100,12 @@ inline void detect(unsigned long now) {
   if (d > JUMP_V && !usbIn) {
     usbIn = true; ev = true;
     rise = constrain(d, 0.08f, 0.5f);
+    startCharge(rawSoc(ref + LOAD_COMP));  // 꽂기 직전 전압이 정확한 잔량
     event = "usb_in(+" + String(d, 2) + "V)";
   } else if (d < -JUMP_V && usbIn) {
     usbIn = false; ev = true;
     rise = constrain(-d, 0.08f, 0.5f);
+    endCharge();
     event = "usb_out(-" + String(-d, 2) + "V)";
   }
   if (ev) {
@@ -112,6 +132,18 @@ inline void update(bool force = false) {
   rawV = batteryVolts((int)(sum / n));
   volts = volts < 0 ? rawV : volts * 0.7f + rawV * 0.3f;
   detect(now);
+  if (outAt && now - outAt > 90000) {  // 뺀 지 1분 반: 전압이 안정됨 → 실제로 얼마나 찼는지로 충전 전류 맞춤
+    outAt = 0;
+    float socOut = rawSoc(volts + LOAD_COMP);
+    float gained = socOut - learnSocIn;
+    if (learnHours > 0.2f && gained > 5 && socOut < 97) {  // 완충 뒤 오래 꽂혀 있던 경우는 제외
+      float ma = gained / 100.0f * CAPACITY_MAH / learnHours;
+      ma = constrain(ma, 80.0f, 1500.0f);
+      chgMa = chgMa * 0.5f + ma * 0.5f;
+      saveRise();
+      event = "learn(chg " + String((int)ma) + "mA -> " + String((int)chgMa) + "mA)";
+    }
+  }
   if (histN == 8) { memmove(hist, hist + 1, sizeof(Sample) * 7); histN = 7; }
   hist[histN++] = {now, rawV};
   // 순간 변화를 놓친 경우(꽂은 채로 켬 등): 5분 동안 계속 오르면 충전 중, 계속 내리면 빠진 것으로
@@ -123,8 +155,8 @@ inline void update(bool force = false) {
       bool up = true, down = true;
       for (int i = 1; i < 6; i++) { if (trend[i] < trend[i - 1] - 0.001f) up = false; if (trend[i] > trend[i - 1] + 0.001f) down = false; }
       float d = trend[5] - trend[0];
-      if (!usbIn && up && d >= 0.012f) { usbIn = true; event = "usb_in(trend +" + String(d, 3) + "V)"; shownMax = -1; trendN = 0; }
-      else if (usbIn && down && d <= -0.015f) { usbIn = false; event = "usb_out(trend " + String(d, 3) + "V)"; shownMax = -1; trendN = 0; }
+      if (!usbIn && up && d >= 0.012f) { usbIn = true; startCharge(rawSoc(volts - rise)); event = "usb_in(trend +" + String(d, 3) + "V)"; shownMax = -1; trendN = 0; }
+      else if (usbIn && down && d <= -0.015f) { usbIn = false; endCharge(); event = "usb_out(trend " + String(d, 3) + "V)"; shownMax = -1; trendN = 0; }
     }
   }
 }
@@ -135,7 +167,9 @@ inline int percent() {
   if (volts < 0) return -1;
   if (full()) return 100;
   if (charging()) {
-    float p = toShown(rawSoc(volts - rise));
+    float s = rawSoc(volts - rise);  // 꽂은 때를 모르면 전압으로 대충
+    if (socIn >= 0 && inAt) s = socIn + chgMa * ((millis() - inAt) / 3600000.0f) / CAPACITY_MAH * 100.0f;
+    float p = toShown(s);
     if (p > 99) p = 99;                       // 충전이 끝나기 전엔 100% 아님
     if (p > shownMax) shownMax = p;           // 충전 중엔 내려가지 않음
     return (int)(shownMax + 0.5f);
