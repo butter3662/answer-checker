@@ -17,6 +17,8 @@ namespace ledui {
 struct Step { bool on; uint16_t ms; };
 
 inline SemaphoreHandle_t mux = nullptr;
+inline volatile bool idleOk = false;
+inline unsigned long quietSince = 0;  // 마지막 신호가 끝난 때  // 메인이 '아무것도 안 하는 중'일 때만 켬
 inline std::vector<Step> steps;
 inline bool looping = false;
 inline size_t idx = 0;
@@ -36,6 +38,7 @@ inline void task(void *) {
     xSemaphoreTake(mux, portMAX_DELAY);
     bool want = false;
     if (forced) want = forcedOn;
+    else if (steps.empty() && idleOk && millis() - quietSince > 4000) want = millis() % 4000 < 40;  // 다른 신호가 끝나고 4초 뒤부터  // 쉬는 중일 때만 '켜져 있음' 깜빡임
     else if (!steps.empty()) {
       unsigned long now = millis();
       while (idx < steps.size() && now - stepAt >= steps[idx].ms) {
@@ -44,13 +47,7 @@ inline void task(void *) {
         if (idx >= steps.size() && looping) idx = 0;
       }
       if (idx < steps.size()) want = steps[idx].on;
-      else {  // 한 번 재생이 끝나면 '켜져 있음' 깜빡임(4초마다 40ms)으로 돌아감
-        steps.clear();
-        steps.push_back({true, 40});
-        steps.push_back({false, 3960});
-        looping = true; idx = 1; stepAt = now;
-        want = false;
-      }
+      else { steps.clear(); want = false; quietSince = now; }  // 한 번 재생이 끝나면 꺼짐
     }
     xSemaphoreGive(mux);
     apply(want);
@@ -68,13 +65,14 @@ inline void play(const std::vector<Step> &s, bool loop) {
   xSemaphoreTake(mux, portMAX_DELAY);
   steps = s;
   looping = loop;
+  quietSince = millis();
   idx = 0;
   stepAt = millis();
   forced = false;
   xSemaphoreGive(mux);
 }
 // 켜져서 쉬는 중: 4초마다 아주 짧게 한 번 깜빡 (꺼져 있는지 켜져 있는지 구분용)
-inline void off() { play({{true, 40}, {false, 3960}}, true); }
+inline void off() { play({}, false); }
 // 켜짐 신호: 1초 동안 계속 켜짐
 inline void hello() { play({{true, 1000}, {false, 300}}, false); delay(1300); }
 inline void solid(bool on) {

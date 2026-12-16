@@ -71,7 +71,8 @@ inline int req(const char *method, const String &path, const uint8_t *body, size
   for (int attempt = 0; attempt < 2; attempt++) {
     if (!ai::ensureToken(err, attempt > 0)) { lastErr = err; return -100; }
     if (!uid.length()) readUid();
-    HTTPClient h;
+    // HTTPClient는 없어질 때(소멸자) 연결을 끊어 버려서 매번 새로 TLS 연결(수 초)을 맺었음 → 하나를 계속 씀
+    static HTTPClient h;
     h.setReuse(true);
     h.setConnectTimeout(5000);   // 인터넷이 느려도 기기 조작이 오래 멈추지 않게
     h.setTimeout(15000);
@@ -84,10 +85,17 @@ inline int req(const char *method, const String &path, const uint8_t *body, size
     int c = extraHeader.indexOf(':');
     if (c > 0) h.addHeader(extraHeader.substring(0, c), extraHeader.substring(c + 1));
     int code = h.sendRequest(method, (uint8_t *)body, len);
-    if (out) *out = code > 0 ? h.getString() : "";
-    else if (code > 0) h.getString();  // 응답을 다 읽어야 연결을 다시 쓸 수 있음
+    // 204(본문 없음)인데 길이 표시가 없으면 getString()이 '더 올 데이터'를 15초나 기다렸음 → 요청마다 수 초~15초 지연의 원인
+    int sz = h.getSize();
+    bool noBody = code == 204 || code == 304 || sz == 0;
+    if (out) *out = (code > 0 && !noBody) ? h.getString() : "";
+    else if (code > 0 && !noBody) {
+      if (sz > 0) h.getString();  // 응답을 다 읽어야 연결을 다시 쓸 수 있음
+      else tls().stop();          // 길이를 모르는 본문은 안 읽고 연결을 버림 (기다리지 않게)
+    }
     h.end();
     reqN++; reqMs += millis() - rt0; if (reused) reqReused++;
+    if (code <= 0) tls().stop();  // 끊긴 연결은 버리고 다음에 새로
     if (code == 401 && attempt == 0) continue;
     if (code < 200 || code >= 300) lastErr = String(method) + " " + path.substring(0, 30) + " → " + String(code);
     else { okCount++; lastOkAt = millis(); }

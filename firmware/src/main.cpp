@@ -1068,6 +1068,8 @@ void setup() {
 void loop() {
   pollSerial();
   pollButtons();
+  // 4초 '켜져 있음' 깜빡임은 정말 쉬는 중일 때만 (다른 신호와 섞이지 않게)
+  ledui::idleOk = (ui == UI_IDLE || ui == UI_RESULT) && mode == MODE_ONLINE && !pendingSolve;
   cloudPoll();
   if (mode == MODE_PORTAL) {
     dns.processNextRequest();
