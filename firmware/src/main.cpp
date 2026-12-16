@@ -985,11 +985,7 @@ void cloudPoll() {
     if (ai::lastImg) free(ai::lastImg);
     ai::lastImg = img;
     ai::lastImgLen = len;
-    bool up = cloud::uploadPhoto();
-    JsonDocument d;
-    d["info"]["photo_at"] = cloud::isoNow();
-    d["info"]["fw"] = FW_VERSION;
-    if (up) cloud::putState(d);
+    bool up = cloud::uploadPhoto();  // 원격 페이지는 이 명령이 끝난 걸 보고 사진을 새로 불러옴
     cloud::finishCmd(up ? "사진 올림 (" + capNote + ", " + cloud::lastPhotoNote + ")" : "사진 올리기 실패");
   } else if (cmd == "wifi_add") {
     String s = arg["ssid"] | "", p = arg["pass"] | "";

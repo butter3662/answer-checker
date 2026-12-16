@@ -20,7 +20,14 @@ inline long pendingCmdId = 0;         // 실행 중인 원격 명령 (끝나면 
 inline String uid;                    // 토큰 안의 사용자 번호 (사진 경로용)
 inline String lastErr;
 inline unsigned long okCount = 0;
-inline unsigned long lastOkAt = 0;   // 마지막으로 서버와 통신에 성공한 때
+inline unsigned long lastOkAt = 0;
+inline unsigned long reqN = 0, reqMs = 0, reqReused = 0;  // 서버 요청 속도 진단용
+inline String netStats() {
+  if (!reqN) return "";
+  String s = "요청 평균 " + String(reqMs / reqN / 100 / 10.0, 1) + "초 · 연결 재사용 " + String(reqReused) + "/" + String(reqN);
+  reqN = reqMs = reqReused = 0;
+  return s;
+}   // 마지막으로 서버와 통신에 성공한 때
 
 // TLS 연결을 계속 재사용해서 몇 초마다 확인해도 부담을 줄임
 inline WiFiClientSecure &tls() {
@@ -68,6 +75,8 @@ inline int req(const char *method, const String &path, const uint8_t *body, size
     h.setReuse(true);
     h.setConnectTimeout(5000);   // 인터넷이 느려도 기기 조작이 오래 멈추지 않게
     h.setTimeout(15000);
+    bool reused = tls().connected();
+    unsigned long rt0 = millis();
     if (!h.begin(tls(), ai::cfg.sbUrl + path)) { lastErr = "주소 오류"; return -101; }
     h.addHeader("apikey", ai::cfg.sbKey);
     h.addHeader("Authorization", "Bearer " + ai::access);
@@ -78,6 +87,7 @@ inline int req(const char *method, const String &path, const uint8_t *body, size
     if (out) *out = code > 0 ? h.getString() : "";
     else if (code > 0) h.getString();  // 응답을 다 읽어야 연결을 다시 쓸 수 있음
     h.end();
+    reqN++; reqMs += millis() - rt0; if (reused) reqReused++;
     if (code == 401 && attempt == 0) continue;
     if (code < 200 || code >= 300) lastErr = String(method) + " " + path.substring(0, 30) + " → " + String(code);
     else { okCount++; lastOkAt = millis(); }
@@ -109,6 +119,8 @@ inline void beat(const String &fw, int pct, float volts, bool charging, const ch
   i["ip"] = WiFi.localIP().toString();
   if (nets.length()) i["nets"] = nets;
   if (netNote.length()) i["net_note"] = netNote;
+  String ns = netStats();
+  if (ns.length()) i["net"] = ns;
   if (busy) d["busy"] = busy; else d["busy"] = nullptr;
   putState(d);
 }
@@ -223,15 +235,7 @@ inline bool fetchCmd(String &cmd, JsonDocument &arg) {
   pendingCmdId = d[0]["id"] | 0L;
   cmd = String(d[0]["cmd"] | "");
   arg.set(d[0]["arg"]);
-  // 그보다 먼저 들어와 아직 안 가져간 명령은 취소 (여러 번 눌러 쌓인 것)
-  {
-    JsonDocument x;
-    x["done_at"] = isoNow();
-    x["result"]["note"] = "취소됨 (새 명령이 들어옴)";
-    String xs;
-    serializeJson(x, xs);
-    json("PATCH", "/rest/v1/aicam_cmds?id=lt." + String(pendingCmdId) + "&done_at=is.null&taken_at=is.null", xs, "return=minimal");
-  }
+  // (여러 번 눌러 쌓인 이전 명령은 원격 페이지가 보낼 때 취소함 → 요청 하나 절약)
   JsonDocument t;
   t["taken_at"] = isoNow();
   String s;
