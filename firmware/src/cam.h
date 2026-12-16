@@ -38,7 +38,9 @@ inline bool looksStuck(camera_fb_t *fb) {
     if (!n) continue;
     double mr = sr / n, mg = sg / n, mb = sb / n, my = sy / n;
     double sd = sqrt(max(0.0, syy / n - my * my));
-    bool st = my > 90 && mr > mg + 15 && mb > mg + 15 && sd < 30;  // 먹통 사진은 밝은 분홍빛 — 어두운 사진을 먹통으로 오인하지 않게 밝기 조건 추가
+    bool st = my > 90 && mr > mg + 15 && mb > mg + 15 && sd < 30;  // 완전 먹통: 밝은 분홍빛 단색
+    // 반쯤 먹통: 장면은 보이지만 전체에 연보라색이 뿌옇게 낀 경우 (실제 장면은 이렇게 파랑·빨강이 함께 초록보다 크게 높지 않음)
+    st = st || (my > 100 && mb > mg + 30 && mr > mg + 10);  // 먹통 사진은 밝은 분홍빛 — 어두운 사진을 먹통으로 오인하지 않게 밝기 조건 추가
     stuck = stuck || st;
     rep += String(order ? " | " : "") + "R" + String((int)mr) + " G" + String((int)mg) + " B" + String((int)mb) + " 편차" + String((int)sd);
   }

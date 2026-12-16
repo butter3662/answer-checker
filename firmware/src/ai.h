@@ -391,7 +391,7 @@ inline Result solve(int num) {
     // 요청 본문: 이미지 자리만 비워 두고 JSON을 만든 뒤, 그 자리를 base64로 채움
     JsonDocument d;
     d["model"] = model;
-    d["max_tokens"] = 8000;
+    d["max_tokens"] = 16000;
     JsonArray msgs = d["messages"].to<JsonArray>();
     JsonObject m = msgs.add<JsonObject>();
     m["role"] = "user";
@@ -442,8 +442,15 @@ inline Result solve(int num) {
         break;
       }
       String ans = rd["choices"][0]["message"]["content"] | "";
+      String fin = rd["choices"][0]["finish_reason"] | "";
       String a2 = cleanAnswer(ans);
       if (!a2.length()) { why = "빈 답변"; break; }
+      // '최종답:' 줄이 없으면 풀이 도중에 잘린 것 (중간 문장을 답으로 보여 주면 안 됨) → 다음 모델로
+      if (ans.indexOf("최종답") < 0) {
+        why = fin == "length" ? "답이 길이 제한에서 잘림" : "최종답 줄 없음";
+        if (!r.raw.length()) r.raw = ans.length() > 3000 ? ans.substring(0, 3000) : ans;
+        break;
+      }
       r.raw = ans.length() > 3000 ? ans.substring(0, 3000) : ans;
       r.answer = a2;
       r.model = served.length() ? served : (String(rd["model"] | "").length() ? String(rd["model"] | "") : model);
