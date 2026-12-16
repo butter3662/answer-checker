@@ -171,9 +171,8 @@ inline int percent() {
   if (volts < 0) return -1;
   if (full()) return 100;
   if (charging()) {
-    // 꽂은 때를 모르면 전압으로 대충: 꽂을 때 뛰는 크기(rise)는 '사용 중 강하 + 충전 상승'이라 강하분은 되돌림
-    float s = rawSoc(volts - rise + LOAD_COMP);
-    if (socIn >= 0 && inAt) s = socIn + chgMa * ((millis() - inAt) / 3600000.0f) / CAPACITY_MAH * 100.0f;
+    // 꽂거나 뺄 때마다 잰 전압 차이(rise)로 보정: rise = 사용 중 강하 + 충전 상승 → 충전 상승분 = rise - 사용 중 강하
+    float s = rawSoc(volts - (rise - LOAD_COMP));
     float p = toShown(s);
     if (p > 99) p = 99;                       // 충전이 끝나기 전엔 100% 아님
     if (p > shownMax) shownMax = p;           // 충전 중엔 내려가지 않음
