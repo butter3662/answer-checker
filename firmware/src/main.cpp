@@ -789,7 +789,9 @@ volatile bool pwrStillOnMsg = false; // USB 때문에 안 꺼졌음 → 메인�
 // PWR을 누르면 깨어나서 처음부터 켜짐. 배터리 유지(BAT_EN)는 꺼 둬서 USB를 빼면 완전히 꺼짐
 void chargeSleep() {
   Serial.println("POWER\tCHARGE_SLEEP");
-  if (ledui::mux) ledui::solid(false);  // 켜자마자 잠드는 경우엔 LED 작업이 아직 없음
+  if (ledui::mux) ledui::solid(false);
+  delay(30);
+  ledSet(false);  // 확장칩은 처음 켜질 때 LED가 켜진 상태로 시작해서(0x67), 직접 꺼 둠 — 잠자는 동안에도 그 상태가 유지됨
   boardPowerOff();
   unsigned long t0 = millis();
   while (digitalRead(PIN_PWR_KEY) == 0 && millis() - t0 < 10000) delay(10);  // 버튼에서 손 뗄 때까지
