@@ -785,6 +785,21 @@ void pollEntry(unsigned long now) {
 // 풀이 중에는 메인 작업이 서버 응답을 기다리느라 멈춰 있어서, 별도 작업(powerTask)이 버튼을 지켜보다 끈다
 volatile bool pwrOffFired = false;   // 이번 누름에서 이미 끄기를 했는지 (누를 때마다 초기화)
 volatile bool pwrStillOnMsg = false; // USB 때문에 안 꺼졌음 → 메인에서 안내 표시
+// USB 전원 때문에 진짜로 꺼질 수 없을 때: '꺼진 것처럼' 깊은 잠 (충전은 하드웨어가 계속함)
+// PWR을 누르면 깨어나서 처음부터 켜짐. 배터리 유지(BAT_EN)는 꺼 둬서 USB를 빼면 완전히 꺼짐
+void chargeSleep() {
+  Serial.println("POWER\tCHARGE_SLEEP");
+  if (ledui::mux) ledui::solid(false);  // 켜자마자 잠드는 경우엔 LED 작업이 아직 없음
+  boardPowerOff();
+  unsigned long t0 = millis();
+  while (digitalRead(PIN_PWR_KEY) == 0 && millis() - t0 < 10000) delay(10);  // 버튼에서 손 뗄 때까지
+  delay(200);
+  WiFi.disconnect(true);
+  WiFi.mode(WIFI_OFF);
+  esp_sleep_enable_ext0_wakeup((gpio_num_t)PIN_PWR_KEY, 0);  // PWR 누르면(0) 깨어남
+  esp_deep_sleep_start();
+}
+
 void powerOffNow() {
   Serial.println("BTN\tPOWEROFF");
   {  // 꺼지기 전 알림: 1.5초 동안 3번 깜빡임
@@ -796,9 +811,8 @@ void powerOffNow() {
   ledui::solid(false);
   boardPowerOff();
   vTaskDelay(pdMS_TO_TICKS(1500));
-  // 여기까지 왔으면 USB 전원으로 아직 켜져 있는 것
-  ledui::off();
-  pwrStillOnMsg = true;
+  // 여기까지 왔으면 USB 전원으로 아직 켜져 있는 것 → 꺼진 것처럼 깊은 잠
+  chargeSleep();
 }
 #if defined(BOARD_WAVESHARE_S3CAM)
 void powerTask(void *) {
@@ -1030,6 +1044,14 @@ void cloudPoll() {
 
 void setup() {
   boardEarlyInit();
+#if defined(BOARD_WAVESHARE_S3CAM)
+  // USB를 꽂아서 전원이 들어온 경우(PWR을 안 누르고 있음)는 켜지 말고 충전만: 깊은 잠
+  // (PWR로 켜면 버튼을 누르고 있는 중이라 0, 업데이트·재시작은 리셋 이유가 달라서 해당 없음)
+  if (esp_reset_reason() == ESP_RST_POWERON) {
+    delay(30);
+    if (digitalRead(PIN_PWR_KEY) == 1) chargeSleep();
+  }
+#endif
   ledui::begin();
   ledui::hello();
   pinMode(PIN_BOOT, INPUT_PULLUP);
