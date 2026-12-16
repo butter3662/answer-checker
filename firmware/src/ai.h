@@ -199,10 +199,10 @@ struct Result {
 };
 
 // 사진 촬영 (2048x1536) → PSRAM에 복사본을 만들어 돌려줌
-inline uint8_t *captureCopy(size_t &len, String &err) {
+inline uint8_t *captureCopy(size_t &len, String &err, framesize_t fs = FRAMESIZE_QXGA) {
   sensor_t *s = esp_camera_sensor_get();
   if (!s) { err = "카메라 없음"; return nullptr; }
-  camera_fb_t *fb = cam::grab(FRAMESIZE_QXGA);
+  camera_fb_t *fb = cam::grab(fs);
   if (!fb) { err = "촬영 실패"; return nullptr; }
   uint8_t *copy = (uint8_t *)ps_malloc(fb->len);
   if (!copy) { esp_camera_fb_return(fb); err = "메모리 부족"; return nullptr; }
