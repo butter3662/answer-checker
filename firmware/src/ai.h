@@ -202,8 +202,9 @@ struct Result {
 inline uint8_t *captureCopy(size_t &len, String &err, framesize_t fs = FRAMESIZE_QXGA) {
   sensor_t *s = esp_camera_sensor_get();
   if (!s) { err = "카메라 없음"; return nullptr; }
+  cam::stuckFail = false;
   camera_fb_t *fb = cam::grab(fs);
-  if (!fb) { err = "촬영 실패"; return nullptr; }
+  if (!fb) { err = cam::stuckFail ? "카메라 먹통(보라색) — 리셋 3번에도 안 풀림, 전원을 껐다 켜 주세요" : "촬영 실패"; return nullptr; }
   uint8_t *copy = (uint8_t *)ps_malloc(fb->len);
   if (!copy) { esp_camera_fb_return(fb); err = "메모리 부족"; return nullptr; }
   memcpy(copy, fb->buf, fb->len);

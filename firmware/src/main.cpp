@@ -977,7 +977,7 @@ void cloudPoll() {
     size_t len = 0;
     String err;
     unsigned long tc = millis();
-    uint8_t *img = ai::captureCopy(len, err, FRAMESIZE_XGA);  // 확인용이라 1024x768로 바로 찍음 (줄이기 필요 없음)
+    uint8_t *img = ai::captureCopy(len, err);  // 크기를 바꾸면 OV5640이 먹통이 되기 쉬워서 풀이와 같은 크기로
     String capNote = "찍기 " + String((millis() - tc) / 100 / 10.0, 1) + "초" + (cam::recoveries ? " · 카메라 리셋 " + String(cam::recoveries) + "회" : String(""));
     ledui::off();
     ui = UI_IDLE;

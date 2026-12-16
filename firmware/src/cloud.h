@@ -127,6 +127,7 @@ inline void beat(const String &fw, int pct, float volts, bool charging, const ch
   i["ip"] = WiFi.localIP().toString();
   if (nets.length()) i["nets"] = nets;
   if (netNote.length()) i["net_note"] = netNote;
+  if (cam::lastCheck.length()) i["cam"] = cam::lastCheck + (cam::recoveries ? " · 리셋 " + String(cam::recoveries) + "회" : String(""));
   String ns = netStats();
   if (ns.length()) i["net"] = ns;
   if (busy) d["busy"] = busy; else d["busy"] = nullptr;
